@@ -1,0 +1,563 @@
+[Master]
+Implementation=2
+FontFace=Bahnschrift
+FontHeight=-21
+FontWeight=400
+ZoomRatio=1
+[Settings]
+Name=Dual 5090 Unified Glass HUD
+RefreshPeriod=1000
+LockUserSettings=1
+EmbeddedImage=
+PingAddr=
+[General]
+Sources=21
+Tables=0
+Layers=39
+[Source0]
+Name=CPU temperature
+Units=°C
+Format=
+Formula=
+Provider=HAL
+ID=CPU temperature
+[Source1]
+Name=CPU power
+Units=W
+Format=
+Formula=
+Provider=HAL
+ID=CPU power
+[Source2]
+Name=CPU temperature
+Units=°C
+Format=
+Formula=
+Provider=MSI Afterburner
+SrcId=00000080
+Gpu=FFFFFFFF
+SrcName=
+[Source3]
+Name=CPU power
+Units=W
+Format=
+Formula=
+Provider=MSI Afterburner
+SrcId=00000100
+Gpu=FFFFFFFF
+SrcName=
+[Source4]
+Name=CPU temperature
+Units=°C
+Format=
+Formula=
+Provider=AIDA
+ID=TCPUPKG,TCPU
+[Source5]
+Name=CPU power
+Units=W
+Format=
+Formula=
+Provider=AIDA
+ID=PCPUPKG
+[Source6]
+Name=CPU temperature
+Units=°C
+Format=
+Formula=
+Provider=HwInfo
+SensorInst=0
+ReadingType=1
+ReadingName=CPU Package,CPU (Tctl/Tdie)
+[Source7]
+Name=CPU power
+Units=W
+Format=
+Formula=
+Provider=HwInfo
+SensorInst=0
+ReadingType=5
+ReadingName=CPU Package Power,CPU Package Power (SMU)
+[Source8]
+Name=CPU usage
+Units=%
+Format=
+Formula=
+Provider=HAL
+ID=CPU usage
+[Source9]
+Name=RAM usage
+Units=GB
+Format=%.1f
+Formula=x / 1024
+Provider=HAL
+ID=RAM usage
+[Source10]
+Name=RAM usage percent
+Units=%
+Format=
+Formula=
+Provider=HAL
+ID=RAM usage percent
+[Source11]
+Name=GPU1 temperature
+Units=°C
+Format=
+Formula=
+Provider=HAL
+ID=GPU1 temperature
+[Source12]
+Name=GPU1 usage
+Units=%
+Format=
+Formula=
+Provider=HAL
+ID=GPU1 usage
+[Source13]
+Name=GPU1 power
+Units=W
+Format=
+Formula=
+Provider=HAL
+ID=GPU1 power
+[Source14]
+Name=GPU1 memory usage
+Units=GB
+Format=%.1f
+Formula=x / 1024
+Provider=HAL
+ID=GPU1 memory usage
+[Source15]
+Name=GPU1 memory usage percent
+Units=%
+Format=
+Formula=
+Provider=HAL
+ID=GPU1 memory usage percent
+[Source16]
+Name=GPU2 temperature
+Units=°C
+Format=
+Formula=
+Provider=HAL
+ID=GPU2 temperature
+[Source17]
+Name=GPU2 usage
+Units=%
+Format=
+Formula=
+Provider=HAL
+ID=GPU2 usage
+[Source18]
+Name=GPU2 power
+Units=W
+Format=
+Formula=
+Provider=HAL
+ID=GPU2 power
+[Source19]
+Name=GPU2 memory usage
+Units=GB
+Format=%.1f
+Formula=x / 1024
+Provider=HAL
+ID=GPU2 memory usage
+[Source20]
+Name=GPU2 memory usage percent
+Units=%
+Format=
+Formula=
+Provider=HAL
+ID=GPU2 memory usage percent
+[Layer0]
+Name=Card Background
+Text=<B=0,0,R12>
+PositionX=0
+PositionY=0
+ExtentX=-36
+ExtentY=-12
+ExtentOrigin=0
+TextColor=D60B0F17
+[Layer1]
+Name=Top Accent Line
+Text=<B=0,2>
+PositionX=-1
+PositionY=0
+ExtentX=-34
+ExtentY=-1
+ExtentOrigin=0
+TextColor=8838BDF8
+[Layer2]
+Name=Hero FPS
+Text=<FR><S=-50> FPS<S>
+PositionX=-1
+PositionY=0
+ExtentX=-13
+ExtentY=-2
+ExtentOrigin=3
+Size=160
+TextColor=FB7185,,45,FBBF24,45,90,F8FAFC,90,135,4ADE80,135,(Framerate,1)
+MarginTop=3
+[Layer3]
+Name=API and Resolution
+Text=<API> <RES>
+PositionX=-14
+PositionY=0
+ExtentX=-13
+ExtentY=-2
+ExtentOrigin=4
+Size=72
+TextColor=94A3B8
+MarginTop=3
+[Layer4]
+Name=Frametime ms
+Text=<FT><S=-65>ms<S>
+PositionX=-27
+PositionY=0
+ExtentX=-8
+ExtentY=-2
+ExtentOrigin=5
+Size=100
+TextColor=7DD3FC
+MarginTop=3
+[Layer5]
+Name=Graph Backdrop
+Text=<B=0,0,R5>
+PositionX=-1
+PositionY=-2
+ExtentX=-34
+ExtentY=-2
+ExtentOrigin=0
+TextColor=5E000000
+[Layer6]
+Name=Frametime Graph
+Text=<G=Frametime,0,0,1,0,33,0>
+PositionX=-1
+PositionY=-2
+ExtentX=-34
+ExtentY=-2
+ExtentOrigin=0
+TextColor=38BDF8
+[Layer7]
+Name=Divider Hardware
+Text=<B=0,1>
+PositionX=-1
+PositionY=-4
+ExtentX=-34
+ExtentY=-1
+ExtentOrigin=0
+TextColor=2AFFFFFF
+MarginTop=2
+[Layer8]
+Name=Section Hardware
+Text=HARDWARE
+PositionX=-1
+PositionY=-4
+ExtentX=-11
+ExtentY=-1
+ExtentOrigin=6
+Size=56
+TextColor=475569
+MarginBottom=1
+[Layer9]
+Name=Col Load
+Text=LOAD
+PositionX=-12
+PositionY=-4
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=8
+Size=56
+TextColor=64748B
+MarginBottom=1
+[Layer10]
+Name=Col Temp
+Text=TEMP
+PositionX=-17
+PositionY=-4
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=8
+Size=56
+TextColor=64748B
+MarginBottom=1
+[Layer11]
+Name=Col Power
+Text=PWR
+PositionX=-22
+PositionY=-4
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=8
+Size=56
+TextColor=64748B
+MarginBottom=1
+[Layer12]
+Name=Col Mem
+Text=MEM
+PositionX=-27
+PositionY=-4
+ExtentX=-8
+ExtentY=-1
+ExtentOrigin=8
+Size=56
+TextColor=64748B
+MarginBottom=1
+[Layer13]
+Name=GPU2 Accent Bar
+Text=<B=3,0>
+PositionX=-1
+PositionY=-5
+ExtentX=-1
+ExtentY=-1
+ExtentOrigin=3
+TextColor=38BDF8
+[Layer14]
+Name=GPU2 Label
+Text=5090 GAME
+PositionX=-2
+PositionY=-5
+ExtentX=-10
+ExtentY=-1
+ExtentOrigin=3
+Size=86
+TextColor=38BDF8
+[Layer15]
+Name=GPU2 Usage
+Text=%GPU2 usage%<S=-70>%<S>
+PositionX=-12
+PositionY=-5
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=E2E8F0,,75,FDE047,75,95,FB7185,95,(GPU2 usage,1)
+[Layer16]
+Name=GPU2 Temp
+Text=%GPU2 temperature%<S=-70>°C<S>
+PositionX=-17
+PositionY=-5
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=CBD5E1,,70,FBBF24,70,83,F87171,83,(GPU2 temperature,1)
+[Layer17]
+Name=GPU2 Power
+Text=%GPU2 power%<S=-70>W<S>
+PositionX=-22
+PositionY=-5
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=CBD5E1
+[Layer18]
+Name=GPU2 VRAM
+Text=%GPU2 memory usage%<S=-66> GB<S>
+PositionX=-27
+PositionY=-5
+ExtentX=-8
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=94A3B8
+[Layer19]
+Name=GPU1 Accent Bar
+Text=<B=3,0>
+PositionX=-1
+PositionY=-6
+ExtentX=-1
+ExtentY=-1
+ExtentOrigin=3
+TextColor=76E000
+[Layer20]
+Name=GPU1 Label
+Text=5090 DLSS
+PositionX=-2
+PositionY=-6
+ExtentX=-10
+ExtentY=-1
+ExtentOrigin=3
+Size=86
+TextColor=76E000
+[Layer21]
+Name=GPU1 Usage
+Text=%GPU1 usage%<S=-70>%<S>
+PositionX=-12
+PositionY=-6
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=E2E8F0,,75,FDE047,75,95,FB7185,95,(GPU1 usage,1)
+[Layer22]
+Name=GPU1 Temp
+Text=%GPU1 temperature%<S=-70>°C<S>
+PositionX=-17
+PositionY=-6
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=CBD5E1,,70,FBBF24,70,83,F87171,83,(GPU1 temperature,1)
+[Layer23]
+Name=GPU1 Power
+Text=%GPU1 power%<S=-70>W<S>
+PositionX=-22
+PositionY=-6
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=CBD5E1
+[Layer24]
+Name=GPU1 VRAM
+Text=%GPU1 memory usage%<S=-66> GB<S>
+PositionX=-27
+PositionY=-6
+ExtentX=-8
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=94A3B8
+[Layer25]
+Name=CPU Accent Bar
+Text=<B=3,0>
+PositionX=-1
+PositionY=-7
+ExtentX=-1
+ExtentY=-1
+ExtentOrigin=3
+TextColor=FBBF24
+[Layer26]
+Name=CPU Label
+Text=%CPUShort%
+PositionX=-2
+PositionY=-7
+ExtentX=-10
+ExtentY=-1
+ExtentOrigin=3
+Size=86
+TextColor=FBBF24
+[Layer27]
+Name=CPU Usage
+Text=%CPU usage%<S=-70>%<S>
+PositionX=-12
+PositionY=-7
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=E2E8F0,,75,FDE047,75,95,FB7185,95,(CPU usage,1)
+[Layer28]
+Name=CPU Temp
+Text=%CPU temperature%<S=-70>°C<S>
+PositionX=-17
+PositionY=-7
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=CBD5E1,,70,FBBF24,70,83,F87171,83,(CPU temperature,1)
+[Layer29]
+Name=CPU Power
+Text=%CPU power%<S=-70>W<S>
+PositionX=-22
+PositionY=-7
+ExtentX=-5
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=CBD5E1
+[Layer30]
+Name=RAM Usage
+Text=%RAM usage%<S=-66> GB<S>
+PositionX=-27
+PositionY=-7
+ExtentX=-8
+ExtentY=-1
+ExtentOrigin=5
+Size=90
+TextColor=94A3B8
+[Layer31]
+Name=Divider Neural
+Text=<B=0,1>
+PositionX=-1
+PositionY=-8
+ExtentX=-34
+ExtentY=-1
+ExtentOrigin=0
+TextColor=2AFFFFFF
+MarginTop=2
+[Layer32]
+Name=Section Neural
+Text=NEURAL BRIDGE
+PositionX=-1
+PositionY=-8
+ExtentX=-18
+ExtentY=-1
+ExtentOrigin=6
+Size=56
+TextColor=475569
+MarginBottom=1
+[Layer33]
+Name=Tag Dual5090
+Text=DUAL 5090 XPROC
+PositionX=-19
+PositionY=-8
+ExtentX=-16
+ExtentY=-1
+ExtentOrigin=8
+Size=56
+TextColor=334155
+MarginBottom=1
+[Layer34]
+Name=Neural Inset Backdrop
+Text=<B=0,0,R5>
+PositionX=-1
+PositionY=-9
+ExtentX=-34
+ExtentY=-2
+ExtentOrigin=0
+TextColor=48000000
+[Layer35]
+Name=Divider Footer
+Text=<B=0,1>
+PositionX=-1
+PositionY=-11
+ExtentX=-34
+ExtentY=-1
+ExtentOrigin=0
+TextColor=1EFFFFFF
+MarginTop=1
+[Layer36]
+Name=FPS Stats Footer
+Text=MIN <FRMIN>  AVG <FRAVG>  MAX <FRMAX>
+PositionX=-1
+PositionY=-11
+ExtentX=-25
+ExtentY=-1
+ExtentOrigin=3
+Size=66
+TextColor=64748B
+MarginTop=2
+[Layer37]
+Name=Clock Footer
+Text=%Time24%
+PositionX=-26
+PositionY=-11
+ExtentX=-9
+ExtentY=-1
+ExtentOrigin=5
+Size=66
+TextColor=64748B
+MarginTop=2
+[Layer38]
+Name=Cursor placeholder
+Text=" \b"
+PositionX=-1
+PositionY=-9
+ExtentX=0
+ExtentY=0
+ExtentOrigin=0

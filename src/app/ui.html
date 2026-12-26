@@ -1,0 +1,4762 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DualGPU NeuralBridge</title>
+<style>
+  :root {
+    --bg-base: #0B0F19;
+    --bg-panel: rgba(17, 24, 39, 0.78);
+    --bg-panel-hover: rgba(24, 33, 52, 0.86);
+    --bg-input: rgba(9, 13, 23, 0.72);
+    --border: rgba(148, 163, 184, 0.14);
+    --border-strong: rgba(148, 163, 184, 0.26);
+    --cyan: #38BDF8;
+    --cyan-soft: rgba(56, 189, 248, 0.14);
+    --green: #76E000;
+    --green-soft: rgba(118, 224, 0, 0.14);
+    --amber: #FBBF24;
+    --amber-soft: rgba(251, 191, 36, 0.14);
+    --rose: #FB7185;
+    --rose-soft: rgba(251, 113, 133, 0.14);
+    --text-main: #F1F5F9;
+    --text-sub: #94A3B8;
+    --text-muted: #64748B;
+    --radius-lg: 14px;
+    --radius-md: 10px;
+    --radius-sm: 7px;
+    --font-sans: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+    --font-mono: 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+    --shadow-card: 0 12px 32px rgba(2, 6, 23, 0.45);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: var(--bg-base);
+    color: var(--text-main);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  body {
+    background-image:
+      radial-gradient(ellipse 68% 52% at 18% 0%, rgba(56, 189, 248, 0.10) 0%, transparent 65%),
+      radial-gradient(ellipse 55% 48% at 92% 95%, rgba(118, 224, 0, 0.07) 0%, transparent 62%),
+      radial-gradient(circle at 50% 50%, rgba(15, 23, 42, 0.6) 0%, #0B0F19 100%);
+  }
+
+  .app-shell {
+    display: flex;
+    width: 100%;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    width: 216px;
+    min-width: 216px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 18px 14px 14px;
+    background: rgba(11, 15, 25, 0.88);
+    border-right: 1px solid var(--border);
+    backdrop-filter: blur(18px);
+    z-index: 10;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 6px 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 14px;
+  }
+
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(118, 224, 0, 0.22));
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.16);
+  }
+
+  .brand-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    color: var(--text-main);
+  }
+
+  .brand-sub {
+    font-size: 10.5px;
+    color: var(--cyan);
+    font-family: var(--font-mono);
+    letter-spacing: 0.4px;
+  }
+
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-sub);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.18s ease;
+  }
+
+  .nav-item svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    opacity: 0.8;
+  }
+
+  .nav-item:hover {
+    color: var(--text-main);
+    background: rgba(148, 163, 184, 0.08);
+  }
+
+  .nav-item.active {
+    color: var(--text-main);
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.16), rgba(56, 189, 248, 0.04));
+    border-color: rgba(56, 189, 248, 0.30);
+    box-shadow: inset 2px 0 0 var(--cyan);
+  }
+
+  .nav-item.active svg {
+    color: var(--cyan);
+    opacity: 1;
+  }
+
+  .sidebar-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+
+  .lang-capsule {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.9);
+    border: 1px solid var(--border);
+  }
+
+  .lang-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-sub);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+
+  .lang-btn.active {
+    background: rgba(56, 189, 248, 0.2);
+    color: var(--cyan);
+    box-shadow: 0 0 10px rgba(56, 189, 248, 0.15);
+  }
+
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: var(--radius-md);
+    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-family: var(--font-mono);
+    letter-spacing: 0.4px;
+    color: var(--text-sub);
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #64748B;
+    flex-shrink: 0;
+  }
+
+  .status-pill.active {
+    border-color: rgba(118, 224, 0, 0.35);
+    color: var(--green);
+    background: rgba(118, 224, 0, 0.08);
+  }
+
+  .status-pill.active .status-dot {
+    background: var(--green);
+    box-shadow: 0 0 10px var(--green);
+    animation: pulse-green 1.8s infinite;
+  }
+
+  @keyframes pulse-green {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.55; transform: scale(0.86); }
+  }
+
+  /* Main content */
+  .main-area {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 22px 10px;
+    flex-shrink: 0;
+  }
+
+  .page-heading {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.1px;
+    color: var(--text-main);
+  }
+
+  .page-sub {
+    font-size: 12px;
+    color: var(--text-sub);
+    margin-top: 2px;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: rgba(17, 24, 39, 0.72);
+    color: var(--text-sub);
+    font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+
+  .chip.cyan { color: var(--cyan); border-color: rgba(56, 189, 248, 0.32); background: var(--cyan-soft); }
+  .chip.green { color: var(--green); border-color: rgba(118, 224, 0, 0.32); background: var(--green-soft); }
+  .chip.amber { color: var(--amber); border-color: rgba(251, 191, 36, 0.32); background: var(--amber-soft); }
+  .chip.rose { color: var(--rose); border-color: rgba(251, 113, 133, 0.32); background: var(--rose-soft); }
+
+  .pages-container {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px 22px 16px;
+  }
+
+  .pages-container::-webkit-scrollbar { width: 6px; }
+  .pages-container::-webkit-scrollbar-track { background: transparent; }
+  .pages-container::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.2);
+    border-radius: 999px;
+  }
+  .pages-container::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 163, 184, 0.36);
+  }
+
+  .page {
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+    animation: fade-in 0.2s ease;
+  }
+
+  .page.active {
+    display: flex;
+  }
+
+  @keyframes fade-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Glass Card */
+  .card {
+    min-width: 0;
+    background: var(--bg-panel);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 14px 16px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+
+  .card-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .card-title .dot-accent {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--cyan);
+    box-shadow: 0 0 8px var(--cyan);
+  }
+
+  .card-title .dot-accent.green {
+    background: var(--green);
+    box-shadow: 0 0 8px var(--green);
+  }
+
+  /* Warning Banner */
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(251, 191, 36, 0.35);
+    background: rgba(251, 191, 36, 0.10);
+    color: #FDE68A;
+    font-size: 12.5px;
+  }
+  .banner.hidden { display: none; }
+
+  /* Dual-GPU Topology */
+  .topology-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 170px minmax(0, 1fr);
+    gap: 12px;
+    align-items: stretch;
+  }
+
+  .gpu-node {
+    background: rgba(11, 15, 25, 0.62);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 0.2s;
+  }
+
+  .gpu-node.game { border-color: rgba(56, 189, 248, 0.28); }
+  .gpu-node.worker { border-color: rgba(118, 224, 0, 0.28); }
+
+  .gpu-node-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .gpu-role {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--cyan);
+  }
+  .gpu-node.worker .gpu-role { color: var(--green); }
+
+  .gpu-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-sub);
+    font-family: var(--font-mono);
+  }
+
+  .dma-link {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    text-align: center;
+  }
+
+  .dma-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .dma-track::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    width: 42%;
+    background: linear-gradient(90deg, transparent, var(--cyan), var(--green), transparent);
+    animation: dma-flow 2.1s linear infinite;
+  }
+
+  @keyframes dma-flow {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(250%); }
+  }
+
+  .dma-label {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--cyan);
+    letter-spacing: 0.3px;
+  }
+
+  .dma-sub {
+    font-size: 10.5px;
+    color: var(--text-muted);
+  }
+
+  /* Form controls */
+  select, input[type="text"], input[type="number"] {
+    width: 100%;
+    background: var(--bg-input);
+    color: var(--text-main);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 7px 10px;
+    font-family: inherit;
+    font-size: 12.5px;
+    outline: none;
+    transition: border-color 0.18s, box-shadow 0.18s;
+  }
+
+  select:focus, input[type="text"]:focus, input[type="number"]:focus {
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
+  }
+
+  .mono-input {
+    font-family: var(--font-mono) !important;
+    font-size: 12px !important;
+  }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: rgba(30, 41, 59, 0.78);
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    white-space: nowrap;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: rgba(51, 65, 85, 0.88);
+    border-color: rgba(148, 163, 184, 0.42);
+  }
+
+  .btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    background: linear-gradient(135deg, #0EA5E9, #22C55E);
+    border-color: rgba(118, 224, 0, 0.45);
+    color: #061018;
+    font-weight: 700;
+    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.22);
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    filter: brightness(1.07);
+    box-shadow: 0 8px 24px rgba(118, 224, 0, 0.26);
+  }
+
+  .btn-cyan {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: rgba(56, 189, 248, 0.42);
+    color: var(--cyan);
+  }
+
+  .btn-cyan:hover:not(:disabled) {
+    background: rgba(56, 189, 248, 0.26);
+  }
+
+  .btn-danger {
+    background: rgba(251, 113, 133, 0.12);
+    border-color: rgba(251, 113, 133, 0.38);
+    color: var(--rose);
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background: rgba(251, 113, 133, 0.22);
+  }
+
+  .btn-sm {
+    padding: 5px 10px;
+    font-size: 11.5px;
+  }
+
+  .path-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .scan-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .inline-select-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .inline-select-wrap select {
+    width: auto;
+    min-width: 170px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  .hint-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    padding: 8px 11px;
+    border-radius: var(--radius-sm);
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    color: #BAE6FD;
+    font-size: 12px;
+  }
+  .hint-banner.hidden { display: none; }
+
+  .deploy-checks-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: rgba(9, 13, 23, 0.54);
+    border: 1px solid var(--border);
+  }
+  .deploy-checks-row.hidden { display: none; }
+
+  .check-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: var(--font-mono);
+    border: 1px solid var(--border);
+    background: rgba(17, 24, 39, 0.72);
+    color: var(--text-sub);
+    white-space: nowrap;
+  }
+  .check-pill.ok {
+    color: var(--green);
+    border-color: rgba(118, 224, 0, 0.34);
+    background: var(--green-soft);
+  }
+  .check-pill.warn {
+    color: var(--amber);
+    border-color: rgba(251, 191, 36, 0.36);
+    background: var(--amber-soft);
+  }
+  .check-pill.miss {
+    color: var(--rose);
+    border-color: rgba(251, 113, 133, 0.32);
+    background: var(--rose-soft);
+  }
+
+  .deployed-games-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .deployed-game-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 9px 12px;
+    border-radius: var(--radius-md);
+    background: rgba(11, 15, 25, 0.58);
+    border: 1px solid var(--border);
+    transition: border-color 0.16s ease;
+  }
+  .deployed-game-item:hover {
+    border-color: var(--border-strong);
+  }
+
+  .deployed-game-info {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .deployed-game-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .deployed-game-name {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-main);
+  }
+
+  .deployed-game-dir {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .deployed-game-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .deployed-games-empty {
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: rgba(9, 13, 23, 0.48);
+    border: 1px dashed var(--border);
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  /* DLL Checklist */
+  .dll-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .dll-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 9px 11px;
+    border-radius: var(--radius-md);
+    background: rgba(11, 15, 25, 0.56);
+    border: 1px solid var(--border);
+  }
+
+  .dll-item .btn { flex-shrink: 0; }
+
+  .dll-info { min-width: 0; flex: 1; overflow: hidden; }
+  .dll-name {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .dll-path {
+    min-width: 0;
+    max-width: 100%;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+
+  .icon-ok { color: var(--green); }
+  .icon-warn { color: var(--amber); }
+  .icon-miss { color: var(--rose); }
+  .chip.hidden { display: none; }
+
+  .compliance-note {
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: var(--text-sub);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Bottom Action Bar */
+  .action-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .action-buttons {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* Live Tuning */
+  .tuning-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 12px;
+  }
+
+  .control-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .slider-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .slider-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+  }
+
+  .slider-ctrl {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .step-btn {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: rgba(9, 13, 23, 0.78);
+    color: var(--text-sub);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .step-btn:hover {
+    color: var(--cyan);
+    border-color: rgba(56, 189, 248, 0.45);
+    background: rgba(56, 189, 248, 0.12);
+  }
+
+  .step-btn:active {
+    transform: scale(0.92);
+  }
+
+  .slider-val {
+    min-width: 38px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--cyan);
+    cursor: pointer;
+    border-radius: 4px;
+    padding: 1px 3px;
+    transition: background 0.14s ease;
+  }
+
+  .slider-val:hover {
+    background: rgba(56, 189, 248, 0.12);
+  }
+
+  .live-sync-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-sub);
+  }
+
+  .live-sync-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 8px rgba(118, 224, 0, 0.55);
+    flex-shrink: 0;
+    transition: all 0.18s ease;
+  }
+
+  .live-sync-dot.paused {
+    background: #64748B;
+    box-shadow: none;
+  }
+
+  .live-sync-dot.syncing {
+    background: var(--cyan);
+    box-shadow: 0 0 10px var(--cyan);
+  }
+
+  .live-sync-dot.warn {
+    background: var(--amber);
+    box-shadow: 0 0 8px rgba(251, 191, 36, 0.5);
+  }
+
+  .tuning-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .inline-switch-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    background: rgba(9, 13, 23, 0.68);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-main);
+  }
+
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.22);
+    outline: none;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--cyan);
+    border: 2px solid #0B0F19;
+    box-shadow: 0 0 8px rgba(56, 189, 248, 0.65);
+    cursor: pointer;
+  }
+
+  .seg-group {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    background: rgba(9, 13, 23, 0.8);
+    border: 1px solid var(--border);
+    gap: 3px;
+  }
+
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-sub);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .seg-btn.active {
+    background: rgba(56, 189, 248, 0.22);
+    color: var(--cyan);
+  }
+
+  .seg-btn.active-green {
+    background: rgba(118, 224, 0, 0.20);
+    color: var(--green);
+  }
+
+  .seg-btn:disabled {
+    opacity: 0.32;
+    cursor: not-allowed;
+    text-decoration: line-through;
+  }
+
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 0;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  }
+  .toggle-row:last-child { border-bottom: none; }
+
+  .nr-passes-section {
+    padding-top: 8px;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .nr-pass2-box {
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    background: rgba(9, 13, 23, 0.56);
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .nr-pass2-box.hidden { display: none; }
+
+  .nr-pass2-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .nr-pass2-hint {
+    font-size: 11px;
+    color: var(--amber);
+    line-height: 1.4;
+  }
+
+  .toggle-label { font-size: 12.5px; color: var(--text-main); }
+  .toggle-desc { font-size: 11px; color: var(--text-muted); }
+
+  .switch {
+    position: relative;
+    width: 38px;
+    height: 20px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: rgba(100, 116, 139, 0.38);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition: all 0.18s;
+  }
+  .switch-track::after {
+    content: '';
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    left: 2px;
+    top: 2px;
+    border-radius: 50%;
+    background: #E2E8F0;
+    transition: transform 0.18s;
+  }
+  .switch input:checked + .switch-track {
+    background: rgba(118, 224, 0, 0.35);
+    border-color: rgba(118, 224, 0, 0.6);
+  }
+  .switch input:checked + .switch-track::after {
+    transform: translateX(18px);
+    background: var(--green);
+  }
+
+  .inline-hz {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .inline-hz input { width: 88px; }
+
+  /* Collapsible */
+  .collapse-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: transparent;
+    border: none;
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0;
+  }
+  .collapse-body {
+    margin-top: 10px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    align-items: end;
+  }
+  .collapse-body.hidden { display: none; }
+
+  .field-col {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .field-label {
+    font-size: 11.5px;
+    color: var(--text-sub);
+  }
+
+  /* Monitor */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .kpi-card {
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 12px 14px;
+    backdrop-filter: blur(14px);
+  }
+
+  .kpi-label {
+    font-size: 11.5px;
+    color: var(--text-sub);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .kpi-value {
+    font-family: var(--font-mono);
+    font-size: 24px;
+    font-weight: 700;
+    margin-top: 4px;
+    letter-spacing: -0.5px;
+    color: var(--text-main);
+  }
+
+  .kpi-sub {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 3px;
+  }
+
+  .hw-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .hw-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin: 8px 0 10px;
+  }
+
+  .hw-stat {
+    padding: 7px 9px;
+    border-radius: var(--radius-sm);
+    background: rgba(9, 13, 23, 0.65);
+    border: 1px solid var(--border);
+  }
+  .hw-stat-k { font-size: 10.5px; color: var(--text-muted); }
+  .hw-stat-v { font-family: var(--font-mono); font-size: 14px; font-weight: 700; margin-top: 2px; }
+
+  .vram-bar-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .vram-bar-head {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+    color: var(--text-sub);
+  }
+  .progress-track {
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--cyan), var(--green));
+    width: 0%;
+    transition: width 0.35s ease;
+  }
+
+  .hotkey-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px 14px;
+  }
+
+  .hotkey-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 9px;
+    border-radius: var(--radius-sm);
+    background: rgba(9, 13, 23, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.10);
+    font-size: 12px;
+  }
+
+  .kbd {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.30);
+    color: var(--cyan);
+    white-space: nowrap;
+  }
+
+  /* Extras */
+  .extras-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 12px;
+  }
+
+  .rtss-preview {
+    border-radius: var(--radius-md);
+    background: rgba(8, 12, 21, 0.85);
+    border: 1px solid var(--border);
+    padding: 10px;
+    margin: 8px 0 10px;
+    display: flex;
+    justify-content: center;
+  }
+
+  .about-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    font-size: 12.5px;
+    color: var(--text-sub);
+  }
+
+  .about-box {
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: rgba(9, 13, 23, 0.62);
+    border: 1px solid var(--border);
+  }
+
+  /* Toast */
+  .toast-bar {
+    margin: 0 22px 12px;
+    padding: 9px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: rgba(15, 23, 42, 0.92);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  .toast-bar.ok { border-color: rgba(118, 224, 0, 0.38); color: #D9F99D; }
+  .toast-bar.warn { border-color: rgba(251, 191, 36, 0.42); color: #FDE68A; }
+  .toast-bar.err { border-color: rgba(251, 113, 133, 0.42); color: #FECDD3; }
+
+  /* Floating Custom Tooltip */
+  .dgnb-tooltip {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 9999;
+    pointer-events: none;
+    max-width: 340px;
+    min-width: 190px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(9, 14, 26, 0.96);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(56, 189, 248, 0.38);
+    box-shadow: 0 14px 36px rgba(2, 6, 23, 0.72), 0 0 22px rgba(56, 189, 248, 0.14);
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.16s ease, transform 0.16s ease;
+    visibility: hidden;
+  }
+
+  .dgnb-tooltip.visible {
+    opacity: 1;
+    transform: translateY(0);
+    visibility: visible;
+  }
+
+  .dgnb-tooltip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 5px;
+  }
+
+  .dgnb-tooltip-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #F8FAFC;
+  }
+
+  .dgnb-tooltip-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    color: var(--cyan);
+    white-space: nowrap;
+  }
+
+  .dgnb-tooltip-badge.green {
+    color: var(--green);
+    border-color: rgba(118, 224, 0, 0.35);
+    background: rgba(118, 224, 0, 0.14);
+  }
+
+  .dgnb-tooltip-badge.amber {
+    color: var(--amber);
+    border-color: rgba(251, 191, 36, 0.35);
+    background: rgba(251, 191, 36, 0.14);
+  }
+
+  .dgnb-tooltip-badge.hidden { display: none; }
+
+  .dgnb-tooltip-body {
+    font-size: 11.8px;
+    line-height: 1.5;
+    color: #CBD5E1;
+  }
+
+  .dgnb-tooltip-note {
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    font-family: var(--font-mono);
+    font-size: 10.8px;
+    color: var(--cyan);
+  }
+
+  .dgnb-tooltip-note.hidden { display: none; }
+
+  .slider-row[data-tip] .slider-head > span:first-child,
+  .toggle-row[data-tip] .toggle-label,
+  .field-label[data-tip],
+  .inline-switch-pill[data-tip] {
+    cursor: help;
+    text-decoration: underline dotted rgba(148, 163, 184, 0.30);
+    text-underline-offset: 3px;
+    transition: text-decoration-color 0.15s ease;
+  }
+
+  .slider-row[data-tip]:hover .slider-head > span:first-child,
+  .toggle-row[data-tip]:hover .toggle-label,
+  .field-label[data-tip]:hover,
+  .inline-switch-pill[data-tip]:hover {
+    text-decoration-color: rgba(56, 189, 248, 0.72);
+  }
+
+  @media (max-width: 980px) {
+    .topology-grid { grid-template-columns: minmax(0, 1fr); }
+    .dma-link { flex-direction: row; padding: 2px 0; }
+    .dma-track { width: 90px; }
+    .tuning-grid, .hw-grid, .extras-grid, .dll-grid { grid-template-columns: minmax(0, 1fr); }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .collapse-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hotkey-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#gradLogo)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <defs>
+            <linearGradient id="gradLogo" x1="0" y1="0" x2="24" y2="24">
+              <stop offset="0%" stop-color="#38BDF8"/>
+              <stop offset="100%" stop-color="#76E000"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="4" width="8" height="16" rx="2"/>
+          <rect x="14" y="4" width="8" height="16" rx="2"/>
+          <path d="M10 9h4M10 15h4"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">NeuralBridge</div>
+        <div class="brand-sub" id="sidebarVersion">v0.4.26 · DUAL-GPU</div>
+      </div>
+    </div>
+
+    <nav class="nav-list">
+      <button class="nav-item active" data-page="deploy" data-tip="nav_deploy" onclick="switchPage('deploy')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l8 4.5v11L12 22l-8-4.5v-11L12 2z"/><path d="M12 12l8-4.5M12 12v10M12 12L4 7.5"/></svg>
+        <span data-i18n="nav_deploy">快速部署</span>
+      </button>
+      <button class="nav-item" data-page="tuning" data-tip="nav_tuning" onclick="switchPage('tuning')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>
+        <span data-i18n="nav_tuning">画质与帧生成</span>
+      </button>
+      <button class="nav-item" data-page="monitor" data-tip="nav_monitor" onclick="switchPage('monitor')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+        <span data-i18n="nav_monitor">实时监控与诊断</span>
+      </button>
+      <button class="nav-item" data-page="extras" data-tip="nav_extras" onclick="switchPage('extras')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+        <span data-i18n="nav_extras">附加工具与关于</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="lang-capsule" role="group" aria-label="Language" data-tip="lang_switch">
+        <button class="lang-btn" id="langZhBtn" onclick="setLang('zh')">中文</button>
+        <button class="lang-btn" id="langEnBtn" onclick="setLang('en')">EN</button>
+      </div>
+      <div class="status-pill" id="bridgeStatusPill" data-tip="bridge_status">
+        <span class="status-dot"></span>
+        <span id="bridgeStatusText">STANDBY</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <main class="main-area">
+    <header class="topbar">
+      <div>
+        <h1 class="page-heading" id="pageHeading">快速部署</h1>
+        <p class="page-sub" id="pageSub">配置双显卡拓扑、识别目标游戏并注入跨进程桥接层</p>
+      </div>
+      <div class="topbar-right">
+        <span class="chip cyan" id="displaySummaryChip" data-tip="display_summary">3840×2160 @ 144Hz</span>
+        <span class="chip" id="activeExeChip" data-tip="active_exe">IDLE</span>
+      </div>
+    </header>
+
+    <div class="pages-container">
+      <!-- PAGE 1: Quick Deploy -->
+      <section class="page active" id="page-deploy">
+        <div class="banner hidden" id="singleGpuBanner">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <span data-i18n="warn_single_gpu">仅检测到 1 张显卡。跨进程双卡神经渲染与 MFG 卸载需要主渲染卡 + 副输出卡协同工作，单卡仅可用于配置预览或单卡回环测试。</span>
+        </div>
+
+        <!-- Topology -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title"><span class="dot-accent"></span><span data-i18n="topo_title">双卡 PCIe 跨进程拓扑</span></div>
+            <span class="chip" id="topoModeBadge" data-tip="topo_badge">3-Slot Ring · ~475 MB</span>
+          </div>
+          <div class="topology-grid">
+            <div class="gpu-node game" data-tip="game_gpu">
+              <div class="gpu-node-head">
+                <span class="gpu-role" data-i18n="game_gpu_role">Game GPU · 主渲染卡 (Process A)</span>
+                <span class="chip cyan" id="gameGpuBadge">-</span>
+              </div>
+              <select id="gameGpuSelect" onchange="onGpuSelectionChanged('game')"></select>
+              <div class="gpu-meta" id="gameGpuMeta">Bus - · LUID - · VRAM -</div>
+            </div>
+
+            <div class="dma-link" data-tip="dma_link">
+              <div class="dma-label">PCIe Async DMA</div>
+              <div class="dma-track"></div>
+              <div class="dma-sub" data-i18n="dma_desc">Color + Depth + MVec</div>
+            </div>
+
+            <div class="gpu-node worker" data-tip="worker_gpu">
+              <div class="gpu-node-head">
+                <span class="gpu-role" data-i18n="worker_gpu_role">DLSS 5 + MFG GPU · 副卡 (Process B)</span>
+                <span class="chip green" id="workerGpuBadge">-</span>
+              </div>
+              <select id="workerGpuSelect" onchange="onGpuSelectionChanged('worker')"></select>
+              <div class="gpu-meta" id="workerGpuMeta">Bus - · LUID - · Max FG -</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Target Game Recognition -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title"><span class="dot-accent"></span><span data-i18n="game_card_title">目标游戏识别与代理配置</span></div>
+            <span class="chip" id="deployStateChip" data-i18n="state_not_deployed" data-tip="deploy_state">未部署</span>
+          </div>
+
+          <div class="path-row">
+            <input type="text" id="gameDirInput" class="mono-input" data-tip="game_dir_input" data-i18n-placeholder="ph_game_dir" placeholder="选择或输入目标游戏根目录（例如 C:\Games\Cyberpunk 2077）" />
+            <button class="btn" onclick="browseGameDir()" data-i18n="btn_browse" data-tip="btn_browse">浏览目录</button>
+            <button class="btn btn-cyan" onclick="rescanGameDir()" data-i18n="btn_rescan" data-tip="btn_rescan">重新扫描</button>
+          </div>
+
+          <div class="scan-badges">
+            <span class="chip cyan" id="detectedProxyChip" data-tip="proxy_chip">Proxy: -</span>
+            <span class="chip" id="detectedBarrierChip" data-tip="barrier_chip">Barriers: -</span>
+            <div class="inline-select-wrap" data-tip="target_exe">
+              <span class="field-label" data-i18n="lbl_target_exe">目标进程:</span>
+              <select id="targetExeSelect" onchange="onTargetExeChange()"></select>
+            </div>
+            <button class="btn btn-sm" onclick="browseTargetExe()" data-i18n="btn_pick_exe" data-tip="btn_pick_exe">选择 EXE</button>
+          </div>
+
+          <div class="deploy-checks-row hidden" id="deployChecksRow"></div>
+
+          <div class="hint-banner" id="customDlssHintRow">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2" style="flex-shrink:0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span data-i18n="custom_dlss_hint">提示：请在游戏设置中开启 DLSS 超分辨率 / DLAA（提供 Depth 与运动矢量），并关闭游戏内置帧生成（FG），由副卡统一接管 2x/3x/4x MFG。</span>
+          </div>
+        </div>
+
+        <!-- NVIDIA Closed-source DLL check -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title"><span class="dot-accent green"></span><span data-i18n="dll_card_title">NVIDIA 闭源运行库检测（本地自备）</span></div>
+          </div>
+          <div class="dll-grid">
+            <div class="dll-item" data-tip="dll_dlssnr">
+              <div class="dll-info">
+                <div class="dll-name">
+                  <span id="dlssnrIcon" class="icon-miss">✖</span>
+                  <span>nvngx_dlssnr.dll</span>
+                  <span class="chip amber" data-i18n="tag_required">必填 · DLSS 5</span>
+                  <span class="chip cyan hidden" id="dlssnrVerChip"></span>
+                </div>
+                <div class="dll-path" id="dlssnrPathText">-</div>
+              </div>
+              <button class="btn btn-sm" onclick="browseDll('dlssnr')" data-i18n="btn_locate">浏览文件</button>
+            </div>
+
+            <div class="dll-item" data-tip="dll_dlssg">
+              <div class="dll-info">
+                <div class="dll-name">
+                  <span id="dlssgIcon" class="icon-miss">✖</span>
+                  <span>nvngx_dlssg.dll</span>
+                  <span class="chip" data-i18n="tag_mfg">MFG 所需</span>
+                  <span class="chip hidden" id="dlssgVerChip"></span>
+                </div>
+                <div class="dll-path" id="dlssgPathText">-</div>
+              </div>
+              <button class="btn btn-sm" onclick="browseDll('dlssg')" data-i18n="btn_locate">浏览文件</button>
+            </div>
+          </div>
+          <div class="banner hidden" id="dlssgVerWarnBanner" style="margin-top:8px;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span id="dlssgVerWarnText"></span>
+          </div>
+          <div class="compliance-note">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span data-i18n="dll_compliance_hint">开源合规声明：本程序不内置或分发任何 NVIDIA 闭源专有 DLL，仅自动检索本机已有驱动/SDK 路径或由您手动指定。</span>
+          </div>
+        </div>
+
+        <!-- Bottom Action Bar -->
+        <div class="card">
+          <div class="action-bar">
+            <div class="action-buttons">
+              <button class="btn btn-primary" id="btnDeploy" data-tip="btn_deploy" onclick="deployBridgeAction()">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M5 12l5 5L20 7"/></svg>
+                <span data-i18n="btn_deploy">一键部署</span>
+              </button>
+              <button class="btn btn-cyan" id="btnLaunch" data-tip="btn_launch" onclick="launchGameAction()">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                <span data-i18n="btn_launch">启动游戏</span>
+              </button>
+              <button class="btn btn-danger" id="btnUninstall" data-tip="btn_uninstall" onclick="uninstallBridgeAction()">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                <span data-i18n="btn_uninstall">卸载并还原</span>
+              </button>
+            </div>
+            <span class="chip" id="deployTargetSummary">-</span>
+          </div>
+        </div>
+
+        <!-- Detected Deployed DGNB Games -->
+        <div class="card" id="deployedGamesCard">
+          <div class="card-header">
+            <div class="card-title" data-tip="deployed_games_card">
+              <span class="dot-accent green"></span>
+              <span data-i18n="deployed_games_title">本机已部署 DGNB 游戏检测</span>
+              <span class="chip cyan" id="deployedGamesCountChip">0</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-cyan" data-tip="btn_scan_deployed" onclick="refreshDeployedGames(false)" data-i18n="btn_scan_deployed">检测已部署游戏</button>
+          </div>
+          <div class="deployed-games-list" id="deployedGamesList">
+            <div class="deployed-games-empty" data-i18n="deployed_games_empty">未检测到已部署 DGNB 的游戏，选择目录点击「一键部署」后将自动出现在此处</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE 2: Live Tuning -->
+      <section class="page" id="page-tuning">
+        <div class="tuning-grid">
+          <!-- DLSS 5 Neural Rendering -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title"><span class="dot-accent green"></span><span data-i18n="tune_dlss5_title">DLSS 5 神经渲染参数</span></div>
+              <div class="seg-group">
+                <button class="seg-btn active-green" id="presetFullBtn" data-tip="preset_full" onclick="setModelPreset(1)">Full-FP8</button>
+                <button class="seg-btn" id="presetLightBtn" data-tip="preset_light" onclick="setModelPreset(2)">Light-FP8</button>
+              </div>
+            </div>
+
+            <div class="control-list">
+              <div class="slider-row" data-tip="slider_intensity">
+                <div class="slider-head">
+                  <span data-i18n="lbl_intensity">渲染强度 (Intensity)</span>
+                  <div class="slider-ctrl">
+                    <button type="button" class="step-btn" onclick="stepSlider('Intensity', -0.05)" title="-0.05" aria-label="-">−</button>
+                    <span class="slider-val" id="valIntensity" ondblclick="resetSlider('Intensity')" data-i18n-title="tip_dblclick_reset" title="双击还原默认值">1.20</span>
+                    <button type="button" class="step-btn" onclick="stepSlider('Intensity', 0.05)" title="+0.05" aria-label="+">+</button>
+                  </div>
+                </div>
+                <input type="range" id="rngIntensity" min="0" max="2" step="0.05" value="1.20" oninput="onSliderInput('Intensity')" onchange="onSliderChange('Intensity')" />
+              </div>
+              <div class="slider-row" data-tip="slider_tone">
+                <div class="slider-head">
+                  <span data-i18n="lbl_tone">色调强度 (ToneStrength)</span>
+                  <div class="slider-ctrl">
+                    <button type="button" class="step-btn" onclick="stepSlider('Tone', -0.05)" title="-0.05" aria-label="-">−</button>
+                    <span class="slider-val" id="valTone" ondblclick="resetSlider('Tone')" data-i18n-title="tip_dblclick_reset" title="双击还原默认值">0.60</span>
+                    <button type="button" class="step-btn" onclick="stepSlider('Tone', 0.05)" title="+0.05" aria-label="+">+</button>
+                  </div>
+                </div>
+                <input type="range" id="rngTone" min="0" max="1" step="0.05" value="0.60" oninput="onSliderInput('Tone')" onchange="onSliderChange('Tone')" />
+              </div>
+              <div class="slider-row" data-tip="slider_structure">
+                <div class="slider-head">
+                  <span data-i18n="lbl_structure">结构细节 (StructureStrength)</span>
+                  <div class="slider-ctrl">
+                    <button type="button" class="step-btn" onclick="stepSlider('Structure', -0.05)" title="-0.05" aria-label="-">−</button>
+                    <span class="slider-val" id="valStructure" ondblclick="resetSlider('Structure')" data-i18n-title="tip_dblclick_reset" title="双击还原默认值">1.00</span>
+                    <button type="button" class="step-btn" onclick="stepSlider('Structure', 0.05)" title="+0.05" aria-label="+">+</button>
+                  </div>
+                </div>
+                <input type="range" id="rngStructure" min="0" max="2" step="0.05" value="1.00" oninput="onSliderInput('Structure')" onchange="onSliderChange('Structure')" />
+              </div>
+              <div class="slider-row" data-tip="slider_skin">
+                <div class="slider-head">
+                  <span data-i18n="lbl_skin">皮肤质感 (SkinStrength)</span>
+                  <div class="slider-ctrl">
+                    <button type="button" class="step-btn" onclick="stepSlider('Skin', -0.05)" title="-0.05" aria-label="-">−</button>
+                    <span class="slider-val" id="valSkin" ondblclick="resetSlider('Skin')" data-i18n-title="tip_dblclick_reset" title="双击还原默认值">1.00</span>
+                    <button type="button" class="step-btn" onclick="stepSlider('Skin', 0.05)" title="+0.05" aria-label="+">+</button>
+                  </div>
+                </div>
+                <input type="range" id="rngSkin" min="0" max="2" step="0.05" value="1.00" oninput="onSliderInput('Skin')" onchange="onSliderChange('Skin')" />
+              </div>
+              <div class="slider-row" data-tip="slider_style">
+                <div class="slider-head">
+                  <span data-i18n="lbl_style">风格化权重 (Style)</span>
+                  <div class="slider-ctrl">
+                    <button type="button" class="step-btn" onclick="stepSlider('Style', -0.05)" title="-0.05" aria-label="-">−</button>
+                    <span class="slider-val" id="valStyle" ondblclick="resetSlider('Style')" data-i18n-title="tip_dblclick_reset" title="双击还原默认值">0.00</span>
+                    <button type="button" class="step-btn" onclick="stepSlider('Style', 0.05)" title="+0.05" aria-label="+">+</button>
+                  </div>
+                </div>
+                <input type="range" id="rngStyle" min="0" max="1" step="0.05" value="0.00" oninput="onSliderInput('Style')" onchange="onSliderChange('Style')" />
+              </div>
+
+              <div class="toggle-row" data-tip="use_automask">
+                <div>
+                  <div class="toggle-label" data-i18n="lbl_automask">自动蒙版保护 (UseAutoMask)</div>
+                  <div class="toggle-desc" data-i18n="desc_automask">保护 UI 与半透明元素免受过度神经重绘</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkAutoMask" checked onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
+              </div>
+
+              <div class="nr-passes-section">
+                <div class="field-col">
+                  <span class="field-label" data-i18n="lbl_nr_passes" data-tip="nr_passes_group">神经渲染通道数 (NRPasses)</span>
+                  <div class="seg-group" id="nrPassesSegGroup">
+                    <button type="button" class="seg-btn active" data-nrp="1" data-tip="nr_pass_1" onclick="setNrPasses(1)" data-i18n="nr_pass_1_btn">1 Pass (默认)</button>
+                    <button type="button" class="seg-btn" data-nrp="2" data-tip="nr_pass_2" onclick="setNrPasses(2)" data-i18n="nr_pass_2_btn">2 Pass (实验)</button>
+                  </div>
+                </div>
+
+                <div class="nr-pass2-box hidden" id="nrPass2Box">
+                  <div class="nr-pass2-head">
+                    <span class="field-label" data-i18n="lbl_nr_pass2_preset">Pass 2 模型预设 (NRPass2Preset)</span>
+                    <div class="seg-group">
+                      <button type="button" class="seg-btn" id="p2PresetFullBtn" data-tip="nr_pass2_preset_full" onclick="setNrPass2Preset(1)">Full-FP8</button>
+                      <button type="button" class="seg-btn active-green" id="p2PresetLightBtn" data-tip="nr_pass2_preset_light" onclick="setNrPass2Preset(2)">Light-FP8</button>
+                    </div>
+                  </div>
+                  <div class="slider-row" data-tip="slider_pass2_intensity">
+                    <div class="slider-head">
+                      <span data-i18n="lbl_pass2_intensity">Pass 2 渲染强度 (NRPass2Intensity)</span>
+                      <div class="slider-ctrl">
+                        <button type="button" class="step-btn" onclick="stepSlider('Pass2Intensity', -0.05)" title="-0.05" aria-label="-">−</button>
+                        <span class="slider-val" id="valPass2Intensity" ondblclick="resetSlider('Pass2Intensity')" data-i18n-title="tip_dblclick_reset" title="双击还原默认值">0.50</span>
+                        <button type="button" class="step-btn" onclick="stepSlider('Pass2Intensity', 0.05)" title="+0.05" aria-label="+">+</button>
+                      </div>
+                    </div>
+                    <input type="range" id="rngPass2Intensity" min="0" max="2" step="0.05" value="0.50" oninput="onSliderInput('Pass2Intensity')" onchange="onSliderChange('Pass2Intensity')" />
+                  </div>
+                  <div class="nr-pass2-hint" data-i18n="desc_nr_pass2_hint">提示：2-Pass 串联推理会使副卡计算耗时约翻倍，建议 Pass 2 强度从 0.30–0.60 起步微调。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Frame Generation & Sync -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title"><span class="dot-accent"></span><span data-i18n="tune_fg_title">帧生成 (MFG) 与零撕裂同步</span></div>
+              <span class="chip green" id="workerMaxFgChip">Max 4x</span>
+            </div>
+
+            <div class="control-list">
+              <div class="field-col">
+                <span class="field-label" data-i18n="lbl_fg_multi" data-tip="fg_multi_group">多帧生成倍数 (FGMulti)</span>
+                <div class="seg-group" id="fgSegGroup">
+                  <button class="seg-btn" data-fg="1" data-tip="fg_1x" onclick="setFgMulti(1)">OFF (1x)</button>
+                  <button class="seg-btn active" data-fg="2" data-tip="fg_2x" onclick="setFgMulti(2)">2x</button>
+                  <button class="seg-btn" data-fg="3" data-tip="fg_3x" onclick="setFgMulti(3)">3x</button>
+                  <button class="seg-btn" data-fg="4" data-tip="fg_4x" onclick="setFgMulti(4)">4x</button>
+                </div>
+              </div>
+
+              <div class="field-col">
+                <span class="field-label" data-i18n="lbl_refresh_limit" data-tip="refresh_limit">输出帧率上限 (RefreshLimitHz · 0=无限制)</span>
+                <div class="inline-hz">
+                  <input type="number" id="numRefreshLimit" min="0" max="480" step="1" value="140" data-tip="refresh_limit" oninput="onNumericTuningChange(this)" onchange="onNumericTuningChange(this)" />
+                  <button type="button" class="btn btn-sm btn-cyan" data-tip="btn_match_hz" onclick="applyDisplayHzMinus4()" data-i18n="btn_match_hz">自动匹配显示器 Hz-4</button>
+                  <button type="button" class="btn btn-sm" data-tip="btn_unlimited_hz" onclick="applyUnlimitedRefreshLimit()" data-i18n="btn_unlimited_hz">无限制 (0)</button>
+                </div>
+              </div>
+
+              <div class="field-col">
+                <span class="field-label" data-i18n="lbl_low_latency" data-tip="low_latency_group">主卡低延迟限流 (LowLatencyMode)</span>
+                <div class="seg-group" id="lowLatSegGroup">
+                  <button class="seg-btn" data-llm="0" data-tip="llm_0" onclick="setLowLatencyMode(0)" data-i18n="llm_off">OFF (0)</button>
+                  <button class="seg-btn active" data-llm="1" data-tip="llm_1" onclick="setLowLatencyMode(1)" data-i18n="llm_jit">Reflex JIT (1)</button>
+                  <button class="seg-btn" data-llm="2" data-tip="llm_2" onclick="setLowLatencyMode(2)" data-i18n="llm_ultra">Ultra 0-Queue (2)</button>
+                </div>
+              </div>
+
+              <div class="toggle-row" data-tip="vsync">
+                <div>
+                  <div class="toggle-label" data-i18n="lbl_vsync">零撕裂垂直同步 (Vsync)</div>
+                  <div class="toggle-desc" data-i18n="desc_vsync">G-Sync / VRR 显示器建议关闭（避免 2x FG 拍频抖动与额外延迟），无 VRR 出现撕裂时再开启</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkVsync" onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
+              </div>
+
+              <div class="toggle-row" data-tip="producer_pacing">
+                <div>
+                  <div class="toggle-label" data-i18n="lbl_pacing">主卡自适应步调同步 (ProducerPacing)</div>
+                  <div class="toggle-desc" data-i18n="desc_pacing">按副卡 3-Slot Ring 消耗进度协同限速，降低排队延迟</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkPacing" checked onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
+              </div>
+
+              <div class="toggle-row" data-tip="auto_arm">
+                <div>
+                  <div class="toggle-label" data-i18n="lbl_autoarm">进游戏自动激活桥接 (AutoArm)</div>
+                  <div class="toggle-desc" data-i18n="desc_autoarm">启动后自动开启 DLSS 5 + MFG 叠加输出</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkAutoArm" checked onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
+              </div>
+
+              <div class="toggle-row" data-tip="pause_unfocused">
+                <div>
+                  <div class="toggle-label" data-i18n="lbl_pause_unfocused">切后台自动暂停叠加 (PauseWhenUnfocused)</div>
+                  <div class="toggle-desc" data-i18n="desc_pause_unfocused">Alt-Tab 失焦时自动隐去副卡置顶窗口</div>
+                </div>
+                <label class="switch"><input type="checkbox" id="chkPauseUnfocused" checked onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Advanced Compatibility -->
+        <div class="card">
+          <button class="collapse-toggle" data-tip="adv_compat" onclick="toggleAdvancedCompat()">
+            <span class="card-title"><span class="dot-accent"></span><span data-i18n="tune_adv_title">高级兼容参数（适用于自定义 D3D12 游戏）</span></span>
+            <span class="chip" id="advArrow">▼</span>
+          </button>
+          <div class="collapse-body hidden" id="advCompatBody">
+            <div class="field-col" data-tip="enh_barriers">
+              <span class="field-label" data-i18n="lbl_enh_barriers">资源屏障模式 (EnhancedBarriers)</span>
+              <select id="selEnhancedBarriers" onchange="scheduleLiveApply(0)">
+                <option value="-1" data-i18n="opt_auto">自动 (-1)</option>
+                <option value="0" data-i18n="opt_legacy">强制 Legacy (0)</option>
+                <option value="1" data-i18n="opt_enh">强制 Enhanced (1)</option>
+              </select>
+            </div>
+            <div class="field-col" data-tip="fg_fov">
+              <span class="field-label" data-i18n="lbl_fg_fov">视场角 (FGFovDeg)</span>
+              <input type="number" id="numFgFov" min="40" max="140" step="1" value="90" oninput="onNumericTuningChange(this)" onchange="onNumericTuningChange(this)" />
+            </div>
+            <div class="toggle-row" data-tip="depth_inverted" style="border:none;padding:0;">
+              <div>
+                <div class="toggle-label">DepthInverted</div>
+                <div class="toggle-desc" data-i18n="desc_depth_inv">Reversed-Z 深度</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chkDepthInv" checked onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
+            </div>
+            <div class="toggle-row" data-tip="fg_invert_mv" style="border:none;padding:0;">
+              <div>
+                <div class="toggle-label">FGInvertMV</div>
+                <div class="toggle-desc" data-i18n="desc_mv_inv">翻转光流运动矢量</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chkFgInvertMv" onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Save & Hot-Reload -->
+        <div class="card">
+          <div class="action-bar">
+            <div class="live-sync-status">
+              <span class="live-sync-dot" id="liveSyncDot"></span>
+              <span id="liveSyncStatusText" data-i18n="live_sync_ready">实时自动生效已开启 · 拖动滑块或点击按钮即自动热重载</span>
+            </div>
+            <div class="tuning-actions">
+              <label class="inline-switch-pill" data-tip="live_auto_apply">
+                <span data-i18n="lbl_live_auto_apply">实时自动生效</span>
+                <span class="switch"><input type="checkbox" id="chkLiveAutoApply" checked onchange="onLiveAutoApplyToggle()" /><span class="switch-track"></span></span>
+              </label>
+              <button type="button" class="btn" data-tip="btn_reset_defaults" onclick="resetTuningDefaultsAction()" data-i18n="btn_reset_defaults">恢复默认参数</button>
+              <button type="button" class="btn btn-primary" data-tip="btn_save_reload" onclick="saveAndReloadAction()" data-i18n="btn_save_reload">立即保存并重载</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE 3: Monitor & Diagnostics -->
+      <section class="page" id="page-monitor">
+        <div class="kpi-grid">
+          <div class="kpi-card" data-tip="kpi_base_fps">
+            <div class="kpi-label"><span data-i18n="kpi_base_fps">原始底帧 (Base FPS)</span><span class="chip" id="kpiResBadge">-</span></div>
+            <div class="kpi-value" id="kpiBaseFps">--</div>
+            <div class="kpi-sub" id="kpiMvRes">DLSS Render: --</div>
+          </div>
+          <div class="kpi-card" data-tip="kpi_out_fps">
+            <div class="kpi-label"><span data-i18n="kpi_out_fps">输出帧率 (Output FPS)</span><span class="chip green" id="kpiFgBadge">FG --</span></div>
+            <div class="kpi-value" style="color:var(--green);" id="kpiOutFps">--</div>
+            <div class="kpi-sub" id="kpiHdrInfo">Color: -- · Preset: --</div>
+          </div>
+          <div class="kpi-card" data-tip="kpi_bridge_lat">
+            <div class="kpi-label"><span data-i18n="kpi_latency">桥接延迟 (Bridge Lat)</span><span class="chip cyan" id="kpiGpuLatChip">GPU --ms</span></div>
+            <div class="kpi-value" style="color:var(--cyan);" id="kpiBridgeLat">--</div>
+            <div class="kpi-sub" id="kpiFrameCounts">Present: 0 · Skipped: 0</div>
+          </div>
+          <div class="kpi-card" data-tip="kpi_signal_health">
+            <div class="kpi-label"><span data-i18n="kpi_health">信号健康度</span><span class="chip" id="kpiViewBadge">--</span></div>
+            <div class="kpi-value" id="kpiHealthPct">--%</div>
+            <div class="kpi-sub" id="kpiHealthDetail">Depth --% · MV --% · Jit --%</div>
+          </div>
+        </div>
+
+        <!-- Dual-GPU Live Hardware -->
+        <div class="hw-grid">
+          <div class="card" data-tip="hw_game_gpu">
+            <div class="card-header">
+              <div class="card-title"><span class="dot-accent"></span><span id="hw0Name">GPU 0</span></div>
+              <span class="chip cyan" id="hw0RoleTag">Game GPU</span>
+            </div>
+            <div class="hw-metrics">
+              <div class="hw-stat"><div class="hw-stat-k" data-i18n="hw_power">功耗</div><div class="hw-stat-v" id="hw0Power">-- W</div></div>
+              <div class="hw-stat"><div class="hw-stat-k" data-i18n="hw_util">核心占用</div><div class="hw-stat-v" id="hw0Util">-- %</div></div>
+              <div class="hw-stat"><div class="hw-stat-k" data-i18n="hw_temp">温度</div><div class="hw-stat-v" id="hw0Temp">-- °C</div></div>
+            </div>
+            <div class="vram-bar-wrap">
+              <div class="vram-bar-head"><span data-i18n="hw_vram">显存占用</span><span id="hw0VramText">-- / -- GB</span></div>
+              <div class="progress-track"><div class="progress-fill" id="hw0VramBar"></div></div>
+            </div>
+          </div>
+
+          <div class="card" data-tip="hw_worker_gpu">
+            <div class="card-header">
+              <div class="card-title"><span class="dot-accent green"></span><span id="hw1Name">GPU 1</span></div>
+              <span class="chip green" id="hw1RoleTag">DLSS 5 + MFG GPU</span>
+            </div>
+            <div class="hw-metrics">
+              <div class="hw-stat"><div class="hw-stat-k" data-i18n="hw_power">功耗</div><div class="hw-stat-v" id="hw1Power">-- W</div></div>
+              <div class="hw-stat"><div class="hw-stat-k" data-i18n="hw_util">核心占用</div><div class="hw-stat-v" id="hw1Util">-- %</div></div>
+              <div class="hw-stat"><div class="hw-stat-k" data-i18n="hw_temp">温度</div><div class="hw-stat-v" id="hw1Temp">-- °C</div></div>
+            </div>
+            <div class="vram-bar-wrap">
+              <div class="vram-bar-head"><span data-i18n="hw_vram">显存占用</span><span id="hw1VramText">-- / -- GB</span></div>
+              <div class="progress-track"><div class="progress-fill" id="hw1VramBar"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hotkeys & Export -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title"><span class="dot-accent"></span><span data-i18n="hotkeys_title">内置实时热键速查（游戏内全局响应）</span></div>
+            <button class="btn btn-cyan btn-sm" data-tip="btn_export_zip" onclick="exportDiagnosticsAction()">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span data-i18n="btn_export_zip">一键导出诊断 ZIP</span>
+            </button>
+          </div>
+          <div class="hotkey-grid">
+            <div class="hotkey-item"><span data-i18n="hk_f4">实时翻转 DLSS-G 运动矢量方向 (FGInvertMV)</span><kbd class="kbd">Ctrl+Alt+F4</kbd></div>
+            <div class="hotkey-item"><span data-i18n="hk_f5">循环切换帧生成倍数 (1x Off → 2x → 3x → 4x)</span><kbd class="kbd">Ctrl+Alt+F5</kbd></div>
+            <div class="hotkey-item"><span data-i18n="hk_f6">隐藏 / 显示副卡输出叠加层</span><kbd class="kbd">Ctrl+Alt+F6</kbd></div>
+            <div class="hotkey-item"><span data-i18n="hk_f7">循环切换对比视图 (DLSS 5+FG → 分屏 → 原始输入)</span><kbd class="kbd">Ctrl+Alt+F7</kbd></div>
+            <div class="hotkey-item"><span data-i18n="hk_f8">热切换 DLSS 5 模型 (Full-FP8 ↔ Light-FP8)</span><kbd class="kbd">Ctrl+Alt+F8</kbd></div>
+            <div class="hotkey-item"><span data-i18n="hk_f9_11">微调神经渲染强度 (Intensity -0.05 / +0.05)</span><kbd class="kbd">Ctrl+Alt+F9/F11</kbd></div>
+            <div class="hotkey-item"><span data-i18n="hk_f10">激活 / 暂停双卡桥接 (Arm / Disarm)</span><kbd class="kbd">Ctrl+Alt+F10</kbd></div>
+            <div class="hotkey-item"><span data-i18n="hk_f12">手动重载 xproc_mgpu.ini 配置</span><kbd class="kbd">Ctrl+Alt+F12</kbd></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE 4: Extras & About -->
+      <section class="page" id="page-extras">
+        <div class="extras-grid">
+          <!-- RTSS Dual-GPU Glass HUD -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title" data-tip="rtss_preset"><span class="dot-accent green"></span><span data-i18n="rtss_title">RTSS 双卡暗色玻璃 HUD 预设</span></div>
+              <span class="chip" id="rtssStatusChip">-</span>
+            </div>
+            <p style="font-size:12px;color:var(--text-sub);" id="rtssDirText">Overlays: -</p>
+
+            <div class="rtss-preview" data-tip="rtss_preset">
+              <svg width="100%" viewBox="0 0 380 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect x="4" y="4" width="372" height="120" rx="12" fill="#0D1322" stroke="rgba(148,163,184,0.28)" stroke-width="1.2"/>
+                <rect x="14" y="14" width="168" height="100" rx="8" fill="rgba(56,189,248,0.08)" stroke="rgba(56,189,248,0.32)"/>
+                <text x="24" y="33" fill="#38BDF8" font-family="Consolas,monospace" font-size="11" font-weight="bold">GAME GPU · PROCESS A</text>
+                <text x="24" y="54" fill="#F1F5F9" font-family="Consolas,monospace" font-size="18" font-weight="bold">68.4 FPS</text>
+                <text x="24" y="75" fill="#94A3B8" font-family="Consolas,monospace" font-size="10.5">GPU 97%  62°C  392W</text>
+                <rect x="24" y="88" width="146" height="6" rx="3" fill="rgba(148,163,184,0.2)"/>
+                <rect x="24" y="88" width="102" height="6" rx="3" fill="#38BDF8"/>
+                <rect x="198" y="14" width="168" height="100" rx="8" fill="rgba(118,224,0,0.08)" stroke="rgba(118,224,0,0.34)"/>
+                <text x="208" y="33" fill="#76E000" font-family="Consolas,monospace" font-size="11" font-weight="bold">DLSS5 + MFG 3X · B</text>
+                <text x="208" y="54" fill="#76E000" font-family="Consolas,monospace" font-size="18" font-weight="bold">140.0 FPS</text>
+                <text x="208" y="75" fill="#94A3B8" font-family="Consolas,monospace" font-size="10.5">GPU 64%  51°C  218W</text>
+                <rect x="208" y="88" width="146" height="6" rx="3" fill="rgba(148,163,184,0.2)"/>
+                <rect x="208" y="88" width="76" height="6" rx="3" fill="#76E000"/>
+              </svg>
+            </div>
+
+            <div class="action-buttons">
+              <button class="btn btn-primary" id="btnInstallRtss" data-tip="btn_rtss_install" onclick="installRtssAction()" data-i18n="btn_rtss_install">一键安装预设</button>
+              <button class="btn" id="btnRestoreRtss" data-tip="btn_rtss_restore" onclick="restoreRtssAction()" data-i18n="btn_rtss_restore">还原备份</button>
+            </div>
+          </div>
+
+          <!-- Open-Source Compliance & About -->
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title"><span class="dot-accent"></span><span data-i18n="about_title">开源合规与架构说明</span></div>
+              <span class="chip cyan" id="aboutLicenseBadge">MIT License</span>
+            </div>
+            <div class="about-list">
+              <div class="about-box">
+                <strong style="color:var(--text-main);display:block;margin-bottom:4px;" data-i18n="about_compliance_t">零闭源二进制分发声明</strong>
+                <span data-i18n="about_compliance_b">DualGPU-NeuralBridge 遵循 MIT 开源协议发布。仓库与编译分发包内不包含任何 NVIDIA 专有闭源 DLL（如 nvngx_dlssnr.dll、nvngx_dlssg.dll、sl.*.dll 等），所有神经网络推理均调用您本地已安装的合规运行库。</span>
+              </div>
+              <div class="about-box">
+                <strong style="color:var(--text-main);display:block;margin-bottom:4px;" data-i18n="about_arch_t">3-Queue 跨进程异步桥接架构</strong>
+                <span data-i18n="about_arch_b">Process A（Game GPU）通过 Async COPY DMA 将 Color / Depth / MotionVectors 写入 ~475MB 3-Slot Ring 跨卡共享堆；Process B（Display GPU）以三队列并发执行 DMA 拉取、4K DLSS 5 + MFG 推理与零撕裂 VSync 呈现。</span>
+              </div>
+              <div class="about-box" style="display:flex;justify-content:space-between;align-items:center;">
+                <span data-i18n="about_ver_label">控制端版本</span>
+                <span class="chip" id="aboutVersionVal">v0.4.26</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="toast-bar" id="toastBar">
+      <span id="toastText">Ready</span>
+      <span class="chip" id="mockBadge" style="display:none;">PREVIEW MOCK</span>
+    </div>
+  </main>
+</div>
+
+<div id="dgnbTooltip" class="dgnb-tooltip" role="tooltip" aria-hidden="true">
+  <div class="dgnb-tooltip-head">
+    <span class="dgnb-tooltip-title" id="dgnbTooltipTitle"></span>
+    <span class="dgnb-tooltip-badge" id="dgnbTooltipBadge"></span>
+  </div>
+  <div class="dgnb-tooltip-body" id="dgnbTooltipBody"></div>
+  <div class="dgnb-tooltip-note" id="dgnbTooltipNote"></div>
+</div>
+
+<script>
+const I18N = {
+  zh: {
+    nav_deploy: '快速部署',
+    nav_tuning: '画质与帧生成',
+    nav_monitor: '实时监控与诊断',
+    nav_extras: '附加工具与关于',
+    sub_deploy: '配置双显卡拓扑、识别目标游戏并注入跨进程桥接层',
+    sub_tuning: '实时调整 DLSS 5 神经渲染、多帧生成倍数与零撕裂同步参数',
+    sub_monitor: '监控双卡负载、帧率延迟指标、信号健康度与全局热键',
+    sub_extras: '安装 RTSS 双卡玻璃 HUD 预设，查看开源合规与架构说明',
+    status_active: 'BRIDGE ACTIVE',
+    status_standby: 'STANDBY',
+    warn_single_gpu: '仅检测到 1 张显卡。跨进程双卡神经渲染与 MFG 卸载需要主渲染卡 + 副输出卡协同工作，单卡仅可用于配置预览或单卡回环测试。',
+    topo_title: '双卡 PCIe 跨进程拓扑',
+    game_gpu_role: 'Game GPU · 主渲染卡 (Process A)',
+    worker_gpu_role: 'DLSS 5 + MFG GPU · 副卡 (Process B)',
+    dma_desc: 'Color + Depth + MVec',
+    badge_primary_display: '接主显示器',
+    badge_headless: '无显示器 / 纯算力',
+    game_card_title: '目标游戏识别与代理配置',
+    state_deployed: '已部署',
+    state_deployed_latest: '已部署 · 最新',
+    state_deployed_outdated: '已部署 · 需更新',
+    state_partial: '部署不完整',
+    state_not_deployed: '未部署',
+    chk_proxy_latest: '最新',
+    chk_proxy_outdated: '旧版',
+    chk_proxy_missing: '代理未部署',
+    chk_worker_latest: 'Worker 最新',
+    chk_worker_outdated: 'Worker 旧版',
+    chk_worker_missing: 'Worker 缺失',
+    chk_ini_ready: 'INI 就绪',
+    chk_ini_mismatch: 'INI 目标不匹配',
+    chk_ini_missing: 'INI 缺失',
+    chk_gpu_bound: '主卡已绑定',
+    chk_gpu_unbound: '未绑定主卡',
+    chk_sl_shielded: 'SL-FG 已屏蔽',
+    chk_sl_unshielded: '检测到未屏蔽 sl.dlss_g.dll',
+    deployed_games_title: '本机已部署 DGNB 游戏检测',
+    btn_scan_deployed: '检测已部署游戏',
+    btn_load_game: '载入',
+    btn_uninstall_short: '卸载',
+    deployed_games_empty: '未检测到已部署 DGNB 的游戏，选择目录点击「一键部署」后将自动出现在此处',
+    toast_scanned_deployed: '已检测到已部署 DGNB 游戏数量：',
+    ph_game_dir: '选择或输入目标游戏根目录（例如 C:\\Games\\Cyberpunk 2077）',
+    btn_browse: '浏览目录',
+    btn_rescan: '重新扫描',
+    lbl_target_exe: '目标进程:',
+    btn_pick_exe: '选择 EXE',
+    custom_dlss_hint: '提示：请在游戏设置中开启 DLSS 超分辨率 / DLAA（提供 Depth 与运动矢量），并关闭游戏内置帧生成（FG），由副卡统一接管 2x/3x/4x MFG。',
+    dll_card_title: 'NVIDIA 闭源运行库检测（本地自备）',
+    tag_required: '必填 · DLSS 5',
+    tag_mfg: 'MFG 所需',
+    tag_ver_too_old: '版本过低',
+    warn_dlssg_too_old: '检测到当前 nvngx_dlssg.dll 版本过低（v{ver}，需 310.9+），可能导致副卡 FG 帧生成初始化失败（0xBAD00005），建议点击右侧「浏览文件」更换为 310.9+ 版本。',
+    toast_auto_sibling_dlssg: '已自动切换同目录新版 nvngx_dlssg.dll',
+    btn_locate: '浏览文件',
+    dll_found_none: '未找到，请点击右侧浏览指定本地 DLL',
+    dll_compliance_hint: '开源合规声明：本程序不内置或分发任何 NVIDIA 闭源专有 DLL，仅自动检索本机已有驱动/SDK 路径或由您手动指定。',
+    btn_deploy: '一键部署',
+    btn_launch: '启动游戏',
+    btn_uninstall: '卸载并还原',
+    tune_dlss5_title: 'DLSS 5 神经渲染参数',
+    lbl_intensity: '渲染强度 (Intensity)',
+    lbl_tone: '色调强度 (ToneStrength)',
+    lbl_structure: '结构细节 (StructureStrength)',
+    lbl_skin: '皮肤质感 (SkinStrength)',
+    lbl_style: '风格化权重 (Style)',
+    lbl_automask: '自动蒙版保护 (UseAutoMask)',
+    desc_automask: '保护 UI 与半透明元素免受过度神经重绘',
+    lbl_nr_passes: '神经渲染通道数 (NRPasses)',
+    nr_pass_1_btn: '1 Pass (默认)',
+    nr_pass_2_btn: '2 Pass (实验)',
+    lbl_nr_pass2_preset: 'Pass 2 模型预设 (NRPass2Preset)',
+    lbl_pass2_intensity: 'Pass 2 渲染强度 (NRPass2Intensity)',
+    desc_nr_pass2_hint: '提示：2-Pass 串联推理会使副卡计算耗时约翻倍，建议 Pass 2 强度从 0.30–0.60 起步微调。',
+    tune_fg_title: '帧生成 (MFG) 与零撕裂同步',
+    lbl_fg_multi: '多帧生成倍数 (FGMulti)',
+    lbl_refresh_limit: '输出帧率上限 (RefreshLimitHz · 0=无限制)',
+    btn_match_hz: '自动匹配显示器 Hz-4',
+    btn_unlimited_hz: '无限制 (0)',
+    lbl_low_latency: '主卡低延迟限流 (LowLatencyMode)',
+    llm_off: 'OFF (0)',
+    llm_jit: 'Reflex JIT (1)',
+    llm_ultra: 'Ultra 0-Queue (2)',
+    lbl_vsync: '零撕裂垂直同步 (Vsync)',
+    desc_vsync: 'G-Sync / VRR 显示器建议关闭（避免 2x FG 拍频抖动与额外延迟），无 VRR 出现撕裂时再开启',
+    lbl_pacing: '主卡自适应步调同步 (ProducerPacing)',
+    desc_pacing: '按副卡 3-Slot Ring 消耗进度协同限速，降低排队延迟',
+    lbl_autoarm: '进游戏自动激活桥接 (AutoArm)',
+    desc_autoarm: '启动后自动开启 DLSS 5 + MFG 叠加输出',
+    lbl_pause_unfocused: '切后台自动暂停叠加 (PauseWhenUnfocused)',
+    desc_pause_unfocused: 'Alt-Tab 失焦时自动隐去副卡置顶窗口',
+    tune_adv_title: '高级兼容参数（适用于自定义 D3D12 游戏）',
+    lbl_enh_barriers: '资源屏障模式 (EnhancedBarriers)',
+    opt_auto: '自动 (-1)',
+    opt_legacy: '强制 Legacy (0)',
+    opt_enh: '强制 Enhanced (1)',
+    lbl_fg_fov: '视场角 (FGFovDeg)',
+    desc_depth_inv: 'Reversed-Z 深度',
+    desc_mv_inv: '翻转光流运动矢量',
+    tip_dblclick_reset: '双击还原默认值',
+    lbl_live_auto_apply: '实时自动生效',
+    btn_reset_defaults: '恢复默认参数',
+    btn_save_reload: '立即保存并重载',
+    live_sync_ready: '实时自动生效已开启 · 拖动滑块或点击按钮即自动热重载',
+    live_sync_paused: '实时自动生效已关闭 · 修改后请点击右侧立即保存',
+    live_sync_ing: '正在实时同步...',
+    live_sync_live_prefix: '已实时推送至游戏 (seq #',
+    live_sync_ini: '已自动保存至 INI（游戏未运行）',
+    live_sync_nodir: '未指定游戏目录（请先在快速部署页选择目录）',
+    live_sync_err: '自动同步未完成：',
+    toast_defaults_restored: '已恢复画质与帧生成默认参数',
+    kpi_base_fps: '原始底帧 (Base FPS)',
+    kpi_out_fps: '输出帧率 (Output FPS)',
+    kpi_latency: '桥接延迟 (Bridge Lat)',
+    kpi_health: '信号健康度',
+    hw_power: '功耗',
+    hw_util: '核心占用',
+    hw_temp: '温度',
+    hw_vram: '显存占用',
+    hotkeys_title: '内置实时热键速查（游戏内全局响应）',
+    btn_export_zip: '一键导出诊断 ZIP',
+    hk_f4: '实时翻转 DLSS-G 运动矢量方向 (FGInvertMV)',
+    hk_f5: '循环切换帧生成倍数 (1x Off → 2x → 3x → 4x)',
+    hk_f6: '隐藏 / 显示副卡输出叠加层',
+    hk_f7: '循环切换对比视图 (DLSS 5+FG → 分屏 → 原始输入)',
+    hk_f8: '热切换 DLSS 5 模型 (Full-FP8 ↔ Light-FP8)',
+    hk_f9_11: '微调神经渲染强度 (Intensity -0.05 / +0.05)',
+    hk_f10: '激活 / 暂停双卡桥接 (Arm / Disarm)',
+    hk_f12: '手动重载 xproc_mgpu.ini 配置',
+    rtss_title: 'RTSS 双卡暗色玻璃 HUD 预设',
+    btn_rtss_install: '一键安装预设',
+    btn_rtss_restore: '还原备份',
+    rtss_not_found: '未检测到 RTSS',
+    rtss_installed: '已安装双卡预设',
+    rtss_ready: '已检测到 RTSS（未安装）',
+    about_title: '开源合规与架构说明',
+    about_compliance_t: '零闭源二进制分发声明',
+    about_compliance_b: 'DualGPU-NeuralBridge 遵循 MIT 开源协议发布。仓库与编译分发包内不包含任何 NVIDIA 专有闭源 DLL（如 nvngx_dlssnr.dll、nvngx_dlssg.dll、sl.*.dll 等），所有神经网络推理均调用您本地已安装的合规运行库。',
+    about_arch_t: '3-Queue 跨进程异步桥接架构',
+    about_arch_b: 'Process A（Game GPU）通过 Async COPY DMA 将 Color / Depth / MotionVectors 写入 ~475MB 3-Slot Ring 跨卡共享堆；Process B（Display GPU）以三队列并发执行 DMA 拉取、4K DLSS 5 + MFG 推理与零撕裂 VSync 呈现。',
+    about_ver_label: '控制端版本',
+    toast_ready: '系统检测完成，请选择目标游戏目录。',
+    toast_gpu_swapped: '已自动互换主/副卡，防止同卡冲突',
+    toast_need_dir: '请先选择有效的游戏目录。',
+    toast_need_dlssnr: '部署前请先指定有效的 nvngx_dlssnr.dll 路径。',
+    toast_deployed: '部署成功！已写入 xproc_mgpu.ini、桥接文件与 Windows GPU 偏好注册表。',
+    toast_uninstalled: '已无痕卸载并还原原始文件与注册表设置。',
+    toast_launched: '已发起启动目标游戏，请在游戏窗口出现后等待桥接自动激活。',
+    toast_saved_live: '配置已保存并触发 50ms 游戏内实时热重载！',
+    toast_saved_ini: '配置已写入 xproc_mgpu.ini，下次启动游戏时生效。',
+    toast_exported: '诊断包已导出：',
+    toast_rtss_ok: 'RTSS 双卡玻璃 HUD 预设安装成功！',
+    toast_rtss_restored: '已还原安装前的 RTSS 配置备份。',
+    toast_scan_ok: '目录扫描完成：',
+    toast_resolved_root: '已自动定位至游戏主程序目录：',
+    toast_scan_invalid: '目录无效或未找到可执行文件。',
+    view_dlss5: 'DLSS 5 + FG',
+    view_split: '分屏 Split',
+    view_input: '原始输入',
+    barrier_auto: 'Barriers: Auto (-1)',
+    barrier_enh: 'Barriers: Enhanced (1)',
+    barrier_leg: 'Barriers: Legacy (0)'
+  },
+  en: {
+    nav_deploy: 'Quick Deploy',
+    nav_tuning: 'Live Tuning',
+    nav_monitor: 'Monitor & Diag',
+    nav_extras: 'Extras & About',
+    sub_deploy: 'Configure dual-GPU topology, detect target game and deploy the cross-process bridge',
+    sub_tuning: 'Live-tune DLSS 5 neural rendering, Multi-Frame Generation and zero-tearing sync',
+    sub_monitor: 'Monitor dual-GPU telemetry, FPS/latency metrics, signal health and hotkeys',
+    sub_extras: 'Install the RTSS dual-GPU glass HUD preset and review open-source compliance',
+    status_active: 'BRIDGE ACTIVE',
+    status_standby: 'STANDBY',
+    warn_single_gpu: 'Only 1 GPU detected. Cross-process neural rendering & MFG offloading requires a Game GPU + Display Worker GPU; single-GPU mode is limited to preview or loopback testing.',
+    topo_title: 'Dual-GPU PCIe Cross-Process Topology',
+    game_gpu_role: 'Game GPU · Primary Render (Process A)',
+    worker_gpu_role: 'DLSS 5 + MFG GPU · Display Worker (Process B)',
+    dma_desc: 'Color + Depth + MVec',
+    badge_primary_display: 'Primary Display',
+    badge_headless: 'Headless / Compute',
+    game_card_title: 'Target Game Detection & Proxy Config',
+    state_deployed: 'Deployed',
+    state_deployed_latest: 'Deployed · Latest',
+    state_deployed_outdated: 'Deployed · Update Ready',
+    state_partial: 'Partial / Broken',
+    state_not_deployed: 'Not Deployed',
+    chk_proxy_latest: 'Latest',
+    chk_proxy_outdated: 'Outdated',
+    chk_proxy_missing: 'Proxy Missing',
+    chk_worker_latest: 'Worker Latest',
+    chk_worker_outdated: 'Worker Outdated',
+    chk_worker_missing: 'Worker Missing',
+    chk_ini_ready: 'INI Ready',
+    chk_ini_mismatch: 'INI Target Mismatch',
+    chk_ini_missing: 'INI Missing',
+    chk_gpu_bound: 'Game GPU Bound',
+    chk_gpu_unbound: 'Game GPU Unbound',
+    chk_sl_shielded: 'SL-FG Shielded',
+    chk_sl_unshielded: 'Unshielded sl.dlss_g.dll',
+    deployed_games_title: 'Detected Deployed DGNB Games',
+    btn_scan_deployed: 'Scan Deployed Games',
+    btn_load_game: 'Load',
+    btn_uninstall_short: 'Uninstall',
+    deployed_games_empty: 'No DGNB-deployed games detected yet. Select a folder and click One-Click Deploy to register one here.',
+    toast_scanned_deployed: 'Detected deployed DGNB games: ',
+    ph_game_dir: 'Enter or browse target game root folder (e.g. C:\\Games\\Cyberpunk 2077)',
+    btn_browse: 'Browse Folder',
+    btn_rescan: 'Rescan',
+    lbl_target_exe: 'Target EXE:',
+    btn_pick_exe: 'Pick EXE',
+    custom_dlss_hint: 'Tip: Enable DLSS Super Resolution / DLAA in game settings (to provide Depth & Motion Vectors) and disable built-in Frame Generation (FG) so the secondary GPU handles 2x/3x/4x MFG.',
+    dll_card_title: 'NVIDIA Closed-Source Runtime Check (User-Provided)',
+    tag_required: 'Required · DLSS 5',
+    tag_mfg: 'Required for MFG',
+    tag_ver_too_old: 'Too Old',
+    warn_dlssg_too_old: 'Detected outdated nvngx_dlssg.dll (v{ver}, requires 310.9+). This may cause worker FG initialization failure (0xBAD00005). Please click Browse File to select a 310.9+ DLL.',
+    toast_auto_sibling_dlssg: 'Auto-switched to newer sibling nvngx_dlssg.dll',
+    btn_locate: 'Browse File',
+    dll_found_none: 'Not found. Click Browse File to locate local DLL',
+    dll_compliance_hint: 'Open-Source Compliance: This tool bundles zero NVIDIA proprietary DLLs. It only locates existing local driver/SDK libraries or paths you select.',
+    btn_deploy: 'One-Click Deploy',
+    btn_launch: 'Launch Game',
+    btn_uninstall: 'Uninstall & Restore',
+    tune_dlss5_title: 'DLSS 5 Neural Rendering',
+    lbl_intensity: 'Intensity',
+    lbl_tone: 'ToneStrength',
+    lbl_structure: 'StructureStrength',
+    lbl_skin: 'SkinStrength',
+    lbl_style: 'Style',
+    lbl_automask: 'Auto Mask Protection (UseAutoMask)',
+    desc_automask: 'Preserves UI overlays and translucent passes from neural artifacts',
+    lbl_nr_passes: 'Neural Render Passes (NRPasses)',
+    nr_pass_1_btn: '1 Pass (Default)',
+    nr_pass_2_btn: '2 Pass (Exp.)',
+    lbl_nr_pass2_preset: 'Pass 2 Model Preset (NRPass2Preset)',
+    lbl_pass2_intensity: 'Pass 2 Intensity (NRPass2Intensity)',
+    desc_nr_pass2_hint: 'Note: Chained 2-Pass inference roughly doubles worker GPU compute time; start Pass 2 intensity around 0.30–0.60.',
+    tune_fg_title: 'Frame Generation (MFG) & Zero-Tearing Sync',
+    lbl_fg_multi: 'MFG Multiplier (FGMulti)',
+    lbl_refresh_limit: 'Output Refresh Cap (RefreshLimitHz · 0=Unlimited)',
+    btn_match_hz: 'Match Display Hz-4',
+    btn_unlimited_hz: 'Unlimited (0)',
+    lbl_low_latency: 'Game GPU Low-Latency Pacing (LowLatencyMode)',
+    llm_off: 'OFF (0)',
+    llm_jit: 'Reflex JIT (1)',
+    llm_ultra: 'Ultra 0-Queue (2)',
+    lbl_vsync: 'Zero-Tearing VSync (Vsync)',
+    desc_vsync: 'Recommended OFF for G-Sync / VRR displays (avoids 2x FG beat judder & extra latency); enable only if tearing occurs without VRR',
+    lbl_pacing: 'Adaptive Producer Pacing (ProducerPacing)',
+    desc_pacing: 'Paces Game GPU to the 3-Slot Ring consumer progress to curb queue latency',
+    lbl_autoarm: 'Auto-Arm Bridge on Launch (AutoArm)',
+    desc_autoarm: 'Automatically activates DLSS 5 + MFG overlay when game frames begin',
+    lbl_pause_unfocused: 'Pause When Unfocused (PauseWhenUnfocused)',
+    desc_pause_unfocused: 'Automatically hides topmost overlay on Alt-Tab focus loss',
+    tune_adv_title: 'Advanced Compatibility (Custom D3D12 Games)',
+    lbl_enh_barriers: 'Barrier Mode (EnhancedBarriers)',
+    opt_auto: 'Auto (-1)',
+    opt_legacy: 'Force Legacy (0)',
+    opt_enh: 'Force Enhanced (1)',
+    lbl_fg_fov: 'Camera FOV (FGFovDeg)',
+    desc_depth_inv: 'Reversed-Z Depth',
+    desc_mv_inv: 'Invert FG Motion Vectors',
+    tip_dblclick_reset: 'Double-click to reset default',
+    lbl_live_auto_apply: 'Live Auto-Apply',
+    btn_reset_defaults: 'Reset Defaults',
+    btn_save_reload: 'Save & Reload Now',
+    live_sync_ready: 'Live Auto-Apply active · slider & button changes hot-reload automatically',
+    live_sync_paused: 'Live Auto-Apply paused · click Save & Reload Now to apply',
+    live_sync_ing: 'Syncing live config...',
+    live_sync_live_prefix: 'Pushed live to game (seq #',
+    live_sync_ini: 'Auto-saved to INI (game not running)',
+    live_sync_nodir: 'No game folder selected (pick one in Quick Deploy)',
+    live_sync_err: 'Auto-sync deferred: ',
+    toast_defaults_restored: 'Tuning settings reset to defaults',
+    kpi_base_fps: 'Base FPS',
+    kpi_out_fps: 'Output FPS',
+    kpi_latency: 'Bridge Latency',
+    kpi_health: 'Signal Health',
+    hw_power: 'Power',
+    hw_util: 'GPU Util',
+    hw_temp: 'Temp',
+    hw_vram: 'VRAM Usage',
+    hotkeys_title: 'In-Game Global Hotkeys',
+    btn_export_zip: 'Export Diagnostics ZIP',
+    hk_f4: 'Flip DLSS-G motion vector sign live (FGInvertMV)',
+    hk_f5: 'Cycle MFG multiplier (1x Off → 2x → 3x → 4x)',
+    hk_f6: 'Hide / Show worker output overlay',
+    hk_f7: 'Cycle comparison view (DLSS 5+FG → Split → Input)',
+    hk_f8: 'Hot-swap DLSS 5 preset (Full-FP8 ↔ Light-FP8)',
+    hk_f9_11: 'Adjust Intensity (-0.05 / +0.05)',
+    hk_f10: 'Arm / Disarm dual-GPU bridge',
+    hk_f12: 'Manually reload xproc_mgpu.ini',
+    rtss_title: 'RTSS Dual-GPU Glass HUD Preset',
+    btn_rtss_install: 'Install Preset',
+    btn_rtss_restore: 'Restore Backup',
+    rtss_not_found: 'RTSS Not Detected',
+    rtss_installed: 'Preset Installed',
+    rtss_ready: 'RTSS Ready (Not Installed)',
+    about_title: 'Open-Source Compliance & Architecture',
+    about_compliance_t: 'Zero Proprietary Binary Distribution',
+    about_compliance_b: 'DualGPU-NeuralBridge is released under the MIT License. Neither the repository nor release builds include any closed-source NVIDIA DLLs (nvngx_dlssnr.dll, nvngx_dlssg.dll, sl.*.dll). All neural inference runs against your locally installed libraries.',
+    about_arch_t: '3-Queue Cross-Process Async Bridge',
+    about_arch_b: 'Process A (Game GPU) copies Color, Depth, and MotionVectors via Async COPY DMA into a ~475MB 3-Slot Ring shared heap. Process B (Display GPU) runs DMA pull, 4K DLSS 5 + MFG inference, and tear-free VSync presentation across 3 concurrent queues.',
+    about_ver_label: 'Controller Version',
+    toast_ready: 'System check complete. Select a target game folder.',
+    toast_gpu_swapped: 'Swapped Game/Worker GPUs to prevent collision',
+    toast_need_dir: 'Please select a valid target game directory first.',
+    toast_need_dlssnr: 'Please locate a valid nvngx_dlssnr.dll before deploying.',
+    toast_deployed: 'Deployed successfully! INI, bridge binaries and Windows GPU preferences updated.',
+    toast_uninstalled: 'Bridge uninstalled and original files / registry settings restored.',
+    toast_launched: 'Game launch initiated. Bridge will engage once D3D12 frames start.',
+    toast_saved_live: 'Settings saved & 50ms live hot-reload triggered!',
+    toast_saved_ini: 'Settings saved to xproc_mgpu.ini for next game launch.',
+    toast_exported: 'Diagnostics ZIP exported: ',
+    toast_rtss_ok: 'RTSS dual-GPU glass HUD preset installed!',
+    toast_rtss_restored: 'Previous RTSS overlay backup restored.',
+    toast_scan_ok: 'Directory scanned: ',
+    toast_resolved_root: 'Auto-resolved game binary folder: ',
+    toast_scan_invalid: 'Invalid directory or no executables found.',
+    view_dlss5: 'DLSS 5 + FG',
+    view_split: 'Split',
+    view_input: 'Raw Input',
+    barrier_auto: 'Barriers: Auto (-1)',
+    barrier_enh: 'Barriers: Enhanced (1)',
+    barrier_leg: 'Barriers: Legacy (0)'
+  }
+};
+
+const STATE = {
+  lang: 'zh',
+  page: 'deploy',
+  sysInfo: null,
+  scan: null,
+  deployedGames: [],
+  telemetry: null,
+  gameGpuIndex: null,
+  workerGpuIndex: null,
+  targetExe: '',
+  snippetPath: '',
+  dlssgPath: '',
+  snippetInfo: null,
+  dlssgInfo: null,
+  fgMulti: 2,
+  lowLatencyMode: 1,
+  modelPreset: 1,
+  nrPasses: 1,
+  nrPass2Preset: 2,
+  advOpen: false,
+  suppressLiveApply: false,
+  liveSyncState: { kind: 'ready', seq: 0, msg: '' },
+  mockReloadSeq: 0,
+  mockDeployedGames: [
+    {
+      displayName: 'Sample D3D12 Game',
+      gameDir: 'C:\\Games\\Sample D3D12 Game\\bin\\x64',
+      targetExe: 'SampleGame.exe',
+      proxyDll: 'version.dll',
+      status: 'deployed_latest'
+    }
+  ],
+  mockTick: 0,
+  lastToast: { key: 'toast_ready', suffix: '', kind: 'ok' }
+};
+
+const SLIDER_DEFAULTS = {
+  Intensity: 1.20,
+  Tone: 0.60,
+  Structure: 1.00,
+  Skin: 1.00,
+  Style: 0.00,
+  Pass2Intensity: 0.50
+};
+
+let liveApplyTimer = null;
+let liveApplyInFlight = false;
+let pendingLiveApply = false;
+
+// JSON-RPC Bridge + Offline Mock Fallback
+const pendingRpc = new Map();
+let nextRpcId = 1;
+const hasWebView = !!(window.chrome && window.chrome.webview);
+
+if (hasWebView) {
+  window.chrome.webview.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg) return;
+    if (msg.event === 'telemetry') {
+      applyTelemetry(msg.data);
+      return;
+    }
+    if (msg.id && pendingRpc.has(msg.id)) {
+      const { resolve, reject } = pendingRpc.get(msg.id);
+      pendingRpc.delete(msg.id);
+      if (msg.ok) resolve(msg.data);
+      else reject(new Error(msg.error || 'RPC error'));
+    }
+  });
+}
+
+function rpc(method, params = {}) {
+  if (!hasWebView) {
+    return mockRpc(method, params);
+  }
+  return new Promise((resolve, reject) => {
+    const id = nextRpcId++;
+    pendingRpc.set(id, { resolve, reject });
+    window.chrome.webview.postMessage({ id, method, params });
+  });
+}
+
+function mockRpc(method, params) {
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      if (method === 'getSystemInfo') {
+        resolve({
+          gpus: [
+            {
+              index: 0, name: 'NVIDIA GeForce RTX 5090 (ASUS ROG)', vendorId: 0x10DE, deviceId: 0x2B85,
+              subsysId: 0x89F11043, subsysHex: '0x89F11043', luidLow: 0x00014A20, luidLowHex: '0x00014A20',
+              pciBus: 1, vramMiB: 32607, hasDisplay: false, displayNames: [], isNvidia: true, archTier: 'rtx50', maxFg: 4
+            },
+            {
+              index: 1, name: 'NVIDIA GeForce RTX 5090 (MSI Gaming)', vendorId: 0x10DE, deviceId: 0x2B85,
+              subsysId: 0x53011462, subsysHex: '0x53011462', luidLow: 0x00015B88, luidLowHex: '0x00015B88',
+              pciBus: 6, vramMiB: 32607, hasDisplay: true, displayNames: ['\\\\.\\DISPLAY1'], isNvidia: true, archTier: 'rtx50', maxFg: 4
+            }
+          ],
+          display: { width: 3840, height: 2160, refreshHz: 144, recommendedLimitHz: 140 },
+          recommendedGameGpuIndex: 0,
+          recommendedWorkerGpuIndex: 1,
+          appVersion: '0.4.26',
+          rtss: { installed: true, overlaysDir: 'C:\\Program Files (x86)\\RivaTuner Statistics Server\\Plugins\\Client\\Overlays\\', presetInstalled: false, hasBackup: false }
+        });
+      } else if (method === 'scanGameDir') {
+        const p = params.path || 'C:\\Games\\Sample D3D12 Game';
+        const needsBin = !/bin\\x64/i.test(p) && !/binaries\\win64/i.test(p);
+        const resolvedPath = needsBin ? (p.replace(/[\\/]+$/, '') + '\\bin\\x64') : p;
+        const useXinput = /xinput/i.test(p);
+        const proxyDll = useXinput ? 'xinput1_4.dll' : 'version.dll';
+        const isDep = STATE.mockDeployedGames.some((g) => g.gameDir.toLowerCase() === resolvedPath.toLowerCase());
+        resolve({
+          valid: true,
+          path: resolvedPath,
+          resolvedFromRoot: needsBin,
+          proxyDll,
+          type: 'custom',
+          executables: ['SampleGame.exe'],
+          defaultTargetExe: 'SampleGame.exe',
+          recommendedEnhancedBarriers: -1,
+          deployed: isDep,
+          deployment: {
+            status: isDep ? 'deployed_latest' : 'not_deployed',
+            deployed: isDep,
+            needsUpdate: false,
+            proxyDll,
+            targetExe: 'SampleGame.exe',
+            checks: {
+              proxyPresent: isDep,
+              proxyIsDgnb: isDep,
+              proxyUpToDate: isDep,
+              workerPresent: isDep,
+              workerUpToDate: isDep,
+              iniPresent: isDep,
+              manifestPresent: isDep,
+              iniTargetMatch: isDep,
+              gpuBindingPresent: isDep,
+              streamlineDlssGUnshielded: 0,
+              streamlineDlssGShielded: isDep ? 1 : 0
+            }
+          },
+          manifestMode: '',
+          snippetPath: 'C:\\ProgramData\\NVIDIA\\NGX\\models\\nvngx_dlssnr.dll',
+          dlssgPath: 'C:\\Windows\\System32\\nvngx_dlssg.dll',
+          snippetInfo: { path: 'C:\\ProgramData\\NVIDIA\\NGX\\models\\nvngx_dlssnr.dll', exists: true, version: '310.9.0.0', tooOld: false },
+          dlssgInfo: { path: 'C:\\Windows\\System32\\nvngx_dlssg.dll', exists: true, version: '310.9.0.0', tooOld: false, minRecommended: '310.9.0.0' },
+          config: {
+            preset: 1, intensity: 1.20, toneStrength: 0.60, structureStrength: 1.00, skinStrength: 1.00,
+            style: 0.00, useAutoMask: 1, depthInverted: 1, fgMulti: 2, fgInvertMv: 0, fgFovDeg: 90.0,
+            refreshLimitHz: 140, autoArm: 1, vsync: 0, lowLatencyMode: 1, producerPacing: 1, pauseWhenUnfocused: 1,
+            enhancedBarriers: -1, nrPasses: 1, nrPass2Preset: 2, nrPass2Intensity: 0.50
+          }
+        });
+      } else if (method === 'scanDeployedGames') {
+        resolve({ games: [...STATE.mockDeployedGames] });
+      } else if (method === 'browseFolder') {
+        resolve({ cancelled: false, path: 'C:\\Games\\Sample D3D12 Game' });
+      } else if (method === 'browseFile') {
+        if (params.filter === 'dll') {
+          if (/dlssnr/i.test(params.title || '')) {
+            resolve({
+              cancelled: false,
+              path: 'C:\\NVIDIA\\NGX\\nvngx_dlssnr.dll',
+              fileVersion: '310.9.0.0',
+              versionTooOld: false,
+              siblingDlssg: { path: 'C:\\NVIDIA\\NGX\\nvngx_dlssg.dll', exists: true, version: '310.9.0.0', tooOld: false }
+            });
+          } else {
+            resolve({
+              cancelled: false,
+              path: 'C:\\NVIDIA\\NGX\\nvngx_dlssg.dll',
+              fileVersion: '310.9.0.0',
+              versionTooOld: false,
+              minRecommended: '310.9.0.0'
+            });
+          }
+        } else {
+          resolve({ cancelled: false, path: 'custom_game.exe' });
+        }
+      } else if (method === 'deployBridge') {
+        const dir = (params.gameDir || '').replace(/[\\/]+$/, '');
+        if (dir && !STATE.mockDeployedGames.some((g) => g.gameDir.toLowerCase() === dir.toLowerCase())) {
+          const parts = dir.split(/[\\/]/).filter(Boolean);
+          const nameHint = parts.find((seg) => !/^(bin|x64|win64|binaries)$/i.test(seg)) || parts[parts.length - 1] || 'Sample D3D12 Game';
+          STATE.mockDeployedGames.unshift({
+            displayName: nameHint,
+            gameDir: dir,
+            targetExe: params.targetExe || 'SampleGame.exe',
+            proxyDll: STATE.scan?.proxyDll || 'version.dll',
+            status: 'deployed_latest'
+          });
+        }
+        if (STATE.scan) STATE.scan.deployed = true;
+        resolve({ deployed: true });
+      } else if (method === 'uninstallBridge') {
+        const dir = (params.gameDir || '').replace(/[\\/]+$/, '').toLowerCase();
+        STATE.mockDeployedGames = STATE.mockDeployedGames.filter((g) => g.gameDir.toLowerCase() !== dir);
+        if (STATE.scan) STATE.scan.deployed = false;
+        resolve({ deployed: false });
+      } else if (method === 'saveAndReloadConfig') {
+        STATE.mockReloadSeq++;
+        resolve({ saved: true, hotReloaded: true, reloadSeq: STATE.mockReloadSeq });
+      } else if (method === 'launchGame') {
+        resolve({ launched: true });
+      } else if (method === 'exportDiagnostics') {
+        resolve({ zipPath: 'C:\\Users\\Demo\\Desktop\\DualGPU_Diag_20261225.zip' });
+      } else if (method === 'installRtssPreset') {
+        if (STATE.sysInfo?.rtss) {
+          STATE.sysInfo.rtss.presetInstalled = true;
+        }
+        resolve({ installed: true, targetPath: '', backupPath: '' });
+      } else if (method === 'restoreRtssPreset') {
+        if (STATE.sysInfo?.rtss) {
+          STATE.sysInfo.rtss.presetInstalled = false;
+          STATE.sysInfo.rtss.hasBackup = false;
+        }
+        resolve({ restored: true, targetPath: '' });
+      } else if (method === 'getLiveTelemetry') {
+        STATE.mockTick++;
+        const s = Math.sin(STATE.mockTick * 0.5);
+        resolve({
+          nvmlAvailable: true,
+          gpus: [
+            { index: 0, name: 'RTX 5090 (Game GPU)', pciBus: 1, subsysId: 0x89F11043, powerW: Math.round(385 + s * 12), vramUsedMiB: 18420, vramTotalMiB: 32607, gpuUtilPct: Math.round(96 + s * 3), tempC: 63 },
+            { index: 1, name: 'RTX 5090 (DLSS5 + MFG)', pciBus: 6, subsysId: 0x53011462, powerW: Math.round(215 + s * 8), vramUsedMiB: 11240, vramTotalMiB: 32607, gpuUtilPct: Math.round(62 + s * 4), tempC: 52 }
+          ],
+          bridge: {
+            connected: true, bridgeActive: true, activeExe: STATE.targetExe || 'Cyberpunk2077.exe', xprocDir: 'C:\\Games\\Cyberpunk 2077\\bin\\x64\\xproc\\',
+            gameGpuLuidLow: 0x14A20, workerGpuLuidLow: 0x15B88, gameWidth: 3840, gameHeight: 2160, mvWidth: 2560, mvHeight: 1440,
+            isHdr: 1, baseFps: +(48.6 + s * 0.8).toFixed(1), presentFps: +(139.8 + s * 0.3).toFixed(1),
+            bridgeLatMs: +(14.2 + s * 0.4).toFixed(1), gpuLatMs: +(4.8 + s * 0.2).toFixed(1),
+            depthPct: 100, mvecPct: 100, jitPct: 100, fgMultiLive: STATE.fgMulti, presetLive: STATE.modelPreset,
+            viewModeLive: 0, menuBypassLive: 0, skippedTotal: 3, presentCount: 1200 + STATE.mockTick * 60, ngxEvalCount: 1200 + STATE.mockTick * 60
+          }
+        });
+      } else {
+        resolve({});
+      }
+    }, 60);
+  });
+}
+
+function t(key) {
+  return (I18N[STATE.lang] && I18N[STATE.lang][key]) || I18N.en[key] || key;
+}
+
+function setLang(lang) {
+  STATE.lang = (lang === 'en') ? 'en' : 'zh';
+  try { localStorage.setItem('dgn_lang', STATE.lang); } catch (_) {}
+  document.documentElement.lang = STATE.lang === 'zh' ? 'zh-CN' : 'en';
+  document.getElementById('langZhBtn').classList.toggle('active', STATE.lang === 'zh');
+  document.getElementById('langEnBtn').classList.toggle('active', STATE.lang === 'en');
+  applyI18nToDom();
+  renderSystemInfo();
+  renderScanState();
+  renderDeployedGames();
+  renderLiveSyncStatus();
+  if (STATE.lastToast && STATE.lastToast.key) {
+    showToastKey(STATE.lastToast.key, STATE.lastToast.suffix, STATE.lastToast.kind);
+  }
+  if (STATE.telemetry) applyTelemetry(STATE.telemetry);
+  refreshActiveTooltip();
+}
+
+const TIPS = {
+  zh: {
+    nav_deploy: {
+      title: '快速部署',
+      badge: 'Page 1',
+      body: '配置双显卡职责分工、扫描目标 D3D12 游戏目录、校验本地 DLSS 5 / MFG 闭源运行库，并执行一键部署、启动与无痕卸载。'
+    },
+    nav_tuning: {
+      title: '画质与帧生成',
+      badge: '热重载',
+      body: '实时调节 DLSS 5 神经渲染模型与权重、多帧生成倍数（MFG）、帧率上限与低延迟同步策略；大部分改动在游戏运行中可于 ~50ms 内即时生效。'
+    },
+    nav_monitor: {
+      title: '实时监控与诊断',
+      badge: '1Hz 遥测',
+      body: '实时查看游戏原生底帧、副卡输出帧率、桥接延迟、Depth/MVec/Jitter 捕获健康度与双卡 NVML 功耗/显存/温度，并支持导出诊断包。'
+    },
+    nav_extras: {
+      title: '附加工具与关于',
+      badge: 'RTSS · MIT',
+      body: '一键安装或还原 RTSS 双卡暗色玻璃 HUD 监控预设，并查看零闭源分发合规声明与跨进程架构说明。'
+    },
+    lang_switch: {
+      title: '界面语言切换',
+      badge: '中 / EN',
+      body: '无需重启控制端，即时在简体中文与 English 之间切换全部界面文案、状态提示与悬停说明。',
+      note: '选择会自动保存至 localStorage'
+    },
+    bridge_status: {
+      title: '跨进程桥接状态',
+      badge: '实时',
+      body: 'BRIDGE ACTIVE 表示游戏进程（Process A）与副卡 Worker（Process B）已建立共享内存连接并正在处理帧；STANDBY 表示待机中。'
+    },
+    display_summary: {
+      title: '主显示器参数',
+      badge: 'EDID',
+      body: '自动读取当前 Windows 主显示器的桌面分辨率与刷新率，用于计算「显示器 Hz-4」推荐输出帧率上限。'
+    },
+    active_exe: {
+      title: '当前桥接目标进程',
+      badge: 'Process A',
+      body: '显示当前正在通过跨进程共享内存传输画面的游戏主程序文件名；未运行游戏时显示 IDLE。'
+    },
+    topo_badge: {
+      title: '3-Slot Ring 共享环形缓冲',
+      badge: '~475 MB',
+      body: 'Process A 与 Process B 之间通过跨卡共享堆建立 3 槽位环形队列，容纳 4K Color（含 scRGB HDR）、Depth 与 RGBA16F 运动矢量平面，避免读写撕裂与阻塞。'
+    },
+    game_gpu: {
+      title: 'Game GPU · 主渲染卡 (Process A)',
+      badge: '建议无显示器',
+      badgeType: 'cyan',
+      body: '负责运行游戏本体的光栅化/光追渲染与 DLSS 超分辨率。强烈建议选择未接主显示器的独显，避免每帧完成后的二次跨卡回传。',
+      note: '部署时会自动写入 Windows UserGpuPreferences 绑定此卡'
+    },
+    dma_link: {
+      title: 'PCIe Async DMA 异步跨卡传输',
+      badge: '零阻塞拷贝',
+      body: '主卡通过独立 Async COPY 引擎将渲染完成的 Color、Depth 与 MotionVectors 异步推送至跨卡共享堆，主渲染队列无需等待副卡 AI 推理完成。',
+      note: '建议双卡插在 PCIe 4.0/5.0 x8 及以上通道'
+    },
+    worker_gpu: {
+      title: 'DLSS 5 + MFG GPU · 副输出卡 (Process B)',
+      badge: '须接主显示器',
+      badgeType: 'green',
+      body: '负责拉取跨卡平面、执行 4K DLSS 5 神经渲染与 2x/3x/4x 多帧生成，并通过置顶无边框窗口直接输出到主显示器。',
+      note: 'RTX 50 系支持 4x MFG；RTX 40 系最高 2x FG'
+    },
+    game_dir_input: {
+      title: '目标游戏目录路径',
+      badge: '支持根目录',
+      body: '输入或粘贴游戏根目录（或主程序所在子目录）。点击「重新扫描」时会自动穿透常见子目录（如 bin\\x64、Binaries\\Win64）定位真正的主程序目录。'
+    },
+    btn_browse: {
+      title: '浏览选择文件夹',
+      body: '打开 Windows 文件夹选择对话框，选中游戏根目录或主程序所在目录后会自动执行扫描。'
+    },
+    btn_rescan: {
+      title: '重新扫描目录与部署状态',
+      badge: '只读体检',
+      body: '重新识别游戏主程序、推荐代理 DLL（version.dll / xinput1_4.dll）、D3D12 屏障模式、本地 NGX DLL 版本及当前 DGNB 5 项部署健康度。'
+    },
+    deploy_state: {
+      title: '当前目录部署状态',
+      badge: '4 态检测',
+      body: '「已部署 · 最新」表示组件齐全且与本控制端一致；「需更新」表示存在旧版二进制或缺少项；「部署不完整」表示部分文件或注册表绑定缺失。'
+    },
+    proxy_chip: {
+      title: '注入代理 DLL 类型',
+      badge: '自动识别',
+      body: '根据目标 EXE 的 PE 导入表自动决定注入 version.dll（适用于 Streamline 2.x 及多数 3A 游戏）或 xinput1_4.dll（兼容直接导入 XInput 的游戏）。'
+    },
+    barrier_chip: {
+      title: 'D3D12 资源屏障推荐模式',
+      badge: 'Legacy / Enhanced',
+      body: '传统 D3D12 游戏使用 Legacy Barriers (0)；采用 D3D12 Enhanced Barriers 新架构的游戏会自动推荐 Enhanced (1)。可在「画质与帧生成 → 高级兼容参数」微调。'
+    },
+    target_exe: {
+      title: '目标游戏主程序 (TargetExe)',
+      body: '指定代理 DLL 实际激活桥接的目标进程名，防止游戏目录内的启动器、崩溃报告器或子工具误加载双卡桥接层。'
+    },
+    btn_pick_exe: {
+      title: '手动指定目标 EXE',
+      body: '若自动列表未包含您的游戏主程序，可直接浏览磁盘选中对应的 .exe 文件。'
+    },
+    chk_proxy: {
+      title: '代理 DLL 体检',
+      body: '检查目标目录中的 version.dll / xinput1_4.dll 是否为本工具生成且哈希与当前 dist\\core 一致；若显示旧版，重新点击「一键部署」即可无缝更新。'
+    },
+    chk_worker: {
+      title: '副卡 Worker 体检',
+      body: '检查游戏目录 xproc\\nvngx.dll_xproc_worker.exe 是否存在且与当前版本一致。Worker 负责在副卡上运行 DLSS 5 与 MFG。'
+    },
+    chk_ini: {
+      title: '桥接配置文件体检',
+      body: '检查 xproc\\xproc_mgpu.ini 是否存在，且其中的 TargetExe 字段与当前选定的目标主程序匹配。'
+    },
+    chk_gpu_bind: {
+      title: 'Windows 主卡绑定体检',
+      body: '检查系统注册表 HKCU UserGpuPreferences 是否已将目标 EXE 显式绑定到所选的 Game GPU，确保游戏启动时不选错显卡。'
+    },
+    chk_sl_guard: {
+      title: 'Streamline 帧生成护栏',
+      badge: '防冲突',
+      badgeType: 'amber',
+      body: '检测到游戏内置了 sl.dlss_g.dll。部署时会自动将其重命名屏蔽为 .orig_bak，防止游戏内置 FG 与副卡 MFG 冲突或触发内存异常；卸载时会自动还原。'
+    },
+    dll_dlssnr: {
+      title: 'DLSS 5 神经渲染运行库 (nvngx_dlssnr.dll)',
+      badge: '必填',
+      badgeType: 'amber',
+      body: '副卡执行 DLSS 5 神经渲染的核心闭源库（本工具不捆绑）。会自动从本机 NGX / 驱动目录或游戏目录检索，也可手动浏览指定；若同目录存在新版 nvngx_dlssg.dll 会自动优选。'
+    },
+    dll_dlssg: {
+      title: 'DLSS-G 帧生成运行库 (nvngx_dlssg.dll)',
+      badge: '需 310.9+',
+      badgeType: 'green',
+      body: '开启 2x / 3x / 4x 多帧生成所需。旧版（如 DriverStore 中的 310.1）会导致副卡创建 FG 特性报 0xBAD00005 失败，请务必使用 v310.9+ 版本。'
+    },
+    btn_deploy: {
+      title: '一键部署双卡桥接',
+      badge: '自动备份',
+      badgeType: 'green',
+      body: '写入 xproc_mgpu.ini、复制最新 Worker 与代理 DLL、备份原有同名 DLL（.orig_bak）及 sl.dlss_g.dll、绑定 Game GPU 注册表并生成 bridge_manifest.json 还原清单。'
+    },
+    btn_launch: {
+      title: '启动目标游戏',
+      body: '直接拉起当前选定的目标游戏 EXE；若尚未部署，请先点击左侧「一键部署」。'
+    },
+    btn_uninstall: {
+      title: '无痕卸载并还原',
+      badge: '完整还原',
+      body: '按 bridge_manifest.json 清单删除注入的代理 DLL、xproc\\ 目录与配置，自动恢复原本备份的 .orig_bak 文件及 Windows GPU 偏好注册表项。'
+    },
+    deployed_games_card: {
+      title: '本机已部署 DGNB 游戏清单',
+      body: '自动检索历史部署记录、Windows GPU 偏好注册表与常见游戏盘符目录，列出所有已部署本桥接工具的游戏及版本健康状态，支持一键载入或卸载。'
+    },
+    btn_scan_deployed: {
+      title: '检测已部署游戏',
+      body: '立即全盘快速扫描已部署 DGNB 的游戏目录并刷新每一项的代理/Worker 版本状态。'
+    },
+    preset_full: {
+      title: 'Full-FP8 完整神经渲染模型',
+      badge: '画质最优',
+      badgeType: 'green',
+      body: '使用完整参数量 FP8 模型进行材质、光影与结构重塑，画质还原与细节表现最好，推荐双 RTX 5090 或追求极致画质时使用。',
+      note: '游戏内热键: Ctrl + Alt + F8 切换模型'
+    },
+    preset_light: {
+      title: 'Light-FP8 轻量神经渲染模型',
+      badge: '更高帧率',
+      badgeType: 'cyan',
+      body: '推理耗时明显低于 Full-FP8，适合追求 144Hz–240Hz 极限高刷、副卡算力负载偏紧或高倍 MFG 场景。',
+      note: '游戏内热键: Ctrl + Alt + F8 切换模型'
+    },
+    slider_intensity: {
+      title: '渲染强度 (Intensity)',
+      badge: '默认: 1.20',
+      body: '控制 DLSS 5 神经渲染对原生画面的整体介入强度（0.00–2.00）。0.00 接近原图；1.00–1.30 兼顾自然与质感提升；过高可能引入过度风格化。',
+      note: '热键: Ctrl+Alt+F9(-0.05) / F11(+0.05) · 双击数值复位'
+    },
+    slider_tone: {
+      title: '色调强度 (ToneStrength)',
+      badge: '默认: 0.60',
+      body: '调节神经渲染对全局光影对比度、色阶与高光氛围的重塑幅度（0.00–1.00）。偏高会增强电影感明暗对比，偏低更贴近原版色调映射。',
+      note: '双击右侧数值可一键还原 0.60'
+    },
+    slider_structure: {
+      title: '结构细节 (StructureStrength)',
+      badge: '默认: 1.00',
+      body: '控制建筑边缘、植被轮廓与高频纹理微结构的神经网络重构力度（0.00–2.00）。建议保持 0.80–1.20；若出现轻微锐化过头可适当下调。',
+      note: '双击右侧数值可一键还原 1.00'
+    },
+    slider_skin: {
+      title: '皮肤质感 (SkinStrength)',
+      badge: '默认: 1.00',
+      body: '专门调节人物面部与皮肤纹理的神经网络重绘权重（0.00–2.00）。若觉得角色皮肤偏油画或毛孔过重，可独立下调此项而不影响环境细节。',
+      note: '双击右侧数值可一键还原 1.00'
+    },
+    slider_style: {
+      title: '风格化权重 (Style)',
+      badge: '默认: 0.00',
+      body: '控制艺术风格化倾向（0.00–1.00）。0.00 严格保持写真写实；提高该值会让画面呈现更强的神经风格化渲染特征。',
+      note: '双击右侧数值可一键还原 0.00'
+    },
+    use_automask: {
+      title: '自动蒙版保护 (UseAutoMask)',
+      badge: '推荐开启',
+      badgeType: 'green',
+      body: '自动识别游戏 UI、字幕与半透明特效层并减弱神经重绘权重，有效防止文字锯齿、准星闪烁或 HUD 边缘伪影。'
+    },
+    nr_passes_group: {
+      title: 'DLSS 5 神经渲染通道数 (NRPasses)',
+      badge: '实验功能',
+      badgeType: 'amber',
+      body: '控制副卡对每帧画面连续执行 1 次还是 2 次 DLSS 5 神经渲染。2-Pass 通过两个完全独立的 DLSS 5 实例串联推理（Pass 1 输出接入 Pass 2 输入），实现更深层次的质感与光影叠加重塑。'
+    },
+    nr_pass_1: {
+      title: '1 Pass · 单次神经渲染（默认）',
+      badge: '默认推荐',
+      badgeType: 'green',
+      body: '仅运行单次 DLSS 5 神经渲染通道，副卡算力开销与单帧延迟最低，足以满足绝大多数高画质 + 高帧率场景。'
+    },
+    nr_pass_2: {
+      title: '2 Pass · 双独立实例串联（实验）',
+      badge: '耗时 ~2x',
+      badgeType: 'amber',
+      body: '创建两个独立的 DLSS 5 NGX 句柄串联推理，各自独立维护内部时序历史缓冲（避免单句柄复用导致的闪烁与鬼影重影）。副卡神经渲染计算耗时约翻倍，建议搭配低强度微调并留意副卡 GPU 负载。'
+    },
+    nr_pass2_preset_full: {
+      title: 'Pass 2 · Full-FP8 模型',
+      badge: '高细节',
+      body: '第二通道同样使用完整 FP8 模型进行二次精细重塑，画质上限最高但副卡计算耗时也最大，建议仅在原生帧率富余或 1x/2x FG 下尝试。'
+    },
+    nr_pass2_preset_light: {
+      title: 'Pass 2 · Light-FP8 模型（推荐）',
+      badge: '速度更快',
+      badgeType: 'green',
+      body: '第二通道采用轻量化 FP8 模型在 Pass 1 结果上做温和润色，可在大幅控制副卡额外延迟的同时获得二次细节增强。'
+    },
+    slider_pass2_intensity: {
+      title: 'Pass 2 渲染强度 (NRPass2Intensity)',
+      badge: '默认: 0.50',
+      body: '独立控制第二通道对 Pass 1 输出的叠加介入强度（0.00–2.00）。由于是在第一通道结果上二次处理，强度过高容易过饱和或失真，建议从 0.30–0.60 起步微调。',
+      note: '双击右侧数值可一键还原 0.50'
+    },
+    fg_multi_group: {
+      title: '多帧生成倍数 (FGMulti)',
+      badge: '副卡执行',
+      body: '设置副卡对每个游戏真实帧生成的总输出倍数。仅在副卡（Process B）上消耗 Tensor Core 与光流算力，不占用主渲染卡性能。',
+      note: '游戏内热键: Ctrl + Alt + F5 循环切换'
+    },
+    fg_1x: {
+      title: 'OFF (1x · 不插帧)',
+      badge: '纯 DLSS 5',
+      body: '关闭帧生成，仅在副卡执行 1:1 DLSS 5 神经渲染并输出到显示器。适合主卡原生帧率已满刷或对输入延迟极度敏感的测试对比。'
+    },
+    fg_2x: {
+      title: '2x 帧生成（1 真帧 + 1 插帧）',
+      badge: '默认推荐',
+      badgeType: 'green',
+      body: '每 1 个游戏真实帧插入 1 个 AI 生成帧，将帧率翻倍。画质伪影极少、延迟与流畅度最为均衡，兼容 RTX 40 与 RTX 50 系列副卡。'
+    },
+    fg_3x: {
+      title: '3x 多帧生成（1 真帧 + 2 插帧）',
+      badge: 'RTX 50 专属',
+      badgeType: 'cyan',
+      body: '每 1 个真实帧生成 2 个 AI 过渡帧，适合底帧 50–70 fps 冲击 144Hz–240Hz 显示器，大幅提升动态流畅度。需要 RTX 50 系副卡。'
+    },
+    fg_4x: {
+      title: '4x 极限多帧生成（1 真帧 + 3 插帧）',
+      badge: 'RTX 50 专属',
+      badgeType: 'cyan',
+      body: '每 1 个真实帧生成 3 个 AI 过渡帧，适合 240Hz+ 超高刷显示器极限丝滑体验。若原生底帧偏低，请留意快速转身时的光流伪影。'
+    },
+    refresh_limit: {
+      title: '输出帧率上限 (RefreshLimitHz)',
+      badge: '0 = 无限制',
+      body: '限制副卡呈现线程的最高输出帧率（Hz）。设为 0 表示完全不限帧率；G-Sync / VRR 显示器建议设为「刷新率 - 4」（如 144Hz 设 140）以稳固保持在 VRR 区间内。'
+    },
+    btn_match_hz: {
+      title: '一键匹配显示器 Hz - 4',
+      badge: 'VRR 推荐',
+      badgeType: 'green',
+      body: '自动将输出帧率上限设为当前主显示器刷新率减去 4 Hz（例如 144Hz → 140），防止输出帧率触及显示器上限触发传统 VSync 延迟突增。'
+    },
+    btn_unlimited_hz: {
+      title: '设为无限制 (0)',
+      body: '将 RefreshLimitHz 设为 0，解除副卡输出线程的帧率封顶限制，适合极限基准测试或配合外置限帧使用。'
+    },
+    low_latency_group: {
+      title: '主卡低延迟限流 (LowLatencyMode)',
+      badge: 'Process A',
+      body: '控制主渲染卡相对于副卡环形队列的排队深度与提交时机，平衡「GPU 满载利用率」与「端到端操作延迟」。'
+    },
+    llm_0: {
+      title: 'OFF (0 · 关闭主卡限流)',
+      body: '不主动限制主渲染卡提交节奏（仅靠 3-Slot Ring 防止覆盖未消费帧）。吞吐最高，但在主卡 99% 满载时渲染队列可能积压 2–3 帧，操作延迟较高。'
+    },
+    llm_1: {
+      title: 'Reflex JIT (1 · 动态即时限流)',
+      badge: '默认推荐',
+      badgeType: 'green',
+      body: '类似 NVIDIA Reflex 的低延迟节流策略：根据上一帧耗时动态微调休眠，将主卡渲染队列严格压在 1 帧以内，兼顾极低输入延迟与高帧率稳定性。'
+    },
+    llm_2: {
+      title: 'Ultra 0-Queue (2 · 极限零排队)',
+      badge: '最低延迟',
+      badgeType: 'amber',
+      body: '强制主卡等待上一帧被副卡消费完成才提交下一帧，实现理论最小排队延迟；但可能牺牲少量 GPU 并行度导致底帧略微下降。'
+    },
+    vsync: {
+      title: '零撕裂垂直同步 (Vsync)',
+      badge: 'VRR 建议关',
+      body: '开启时强制禁用 ALLOW_TEARING，保证无 VRR 显示器绝不撕裂；但 G-Sync / VRR 显示器建议保持关闭，可避免 2x FG 低于满刷时产生拍频抖动与额外 ~3–4ms 延迟。'
+    },
+    producer_pacing: {
+      title: '主卡自适应步调同步 (ProducerPacing)',
+      badge: '推荐开启',
+      badgeType: 'green',
+      body: '根据副卡 3-Slot Ring 消费进度与目标上限自动反压调节主卡帧节奏，防止主卡盲目超前渲染造成大量被跳过（Skipped）的无效帧与显存/带宽浪费。'
+    },
+    auto_arm: {
+      title: '进游戏自动激活桥接 (AutoArm)',
+      badge: '热键 F10',
+      body: '游戏开始输出 D3D12 帧并捕获到 DLSS 通道后自动激活副卡叠加输出。关闭后游戏默认保持原始画面，需手动按 Ctrl+Alt+F10 随时激活/对比。'
+    },
+    pause_unfocused: {
+      title: '切后台自动暂停叠加 (PauseWhenUnfocused)',
+      badge: '防遮挡',
+      body: '当 Alt-Tab 切出游戏窗口时自动隐去副卡置顶覆盖层以免遮挡桌面。双屏玩家将鼠标移到本控制端调参时，后端会自动放行窗口焦点，不会中断画面预览。'
+    },
+    adv_compat: {
+      title: '高级兼容参数（自定义 D3D12 游戏）',
+      badge: '折叠面板',
+      body: '针对不同 D3D12 游戏引擎的深度缓冲、运动矢量方向、相机 FOV 与资源屏障语义进行微调；常规游戏保持默认即可。'
+    },
+    enh_barriers: {
+      title: 'D3D12 资源屏障模式 (EnhancedBarriers)',
+      badge: '需重启生效',
+      body: '「自动 (-1)」由程序按引擎特征判断；「Legacy (0)」用于传统 D3D12 游戏；「Enhanced (1)」用于使用 ID3D12GraphicsCommandList7::Barrier 新式屏障的游戏。'
+    },
+    fg_fov: {
+      title: '相机视场角 (FGFovDeg)',
+      badge: '默认: 90°',
+      body: '提供给 DLSS-G 光流插帧的水平视场角估算值（40°–140°）。若游戏内 FOV 设置较大（如 100°–110°），同步改接近可提升边缘镜头旋转时的插帧质量。'
+    },
+    depth_inverted: {
+      title: 'Reversed-Z 深度缓冲 (DepthInverted)',
+      badge: '默认开启',
+      body: '指示游戏深度缓冲是否采用近平面=1.0、远平面=0.0 的 Reversed-Z 布局。现代 D3D12 游戏绝大多数开启；仅当远景与前景遮挡关系异常时关闭测试。'
+    },
+    fg_invert_mv: {
+      title: '翻转光流运动矢量 (FGInvertMV)',
+      badge: '热键 F4',
+      body: '反转传入 DLSS-G 的运动矢量方向符号。若开启 FG 后出现移动物体反向重影、镜头平移撕扯抖动，可开启此项修正。',
+      note: '游戏内热键: Ctrl + Alt + F4 实时翻转'
+    },
+    live_auto_apply: {
+      title: '桌面端实时自动生效',
+      badge: '默认开启',
+      badgeType: 'green',
+      body: '开启后，拖动滑块（80ms 合并防抖）、点击步进微调或切换任何开关都会自动写入 INI 并通知运行中的游戏在 ~50ms 内热重载生效。'
+    },
+    btn_reset_defaults: {
+      title: '恢复画质与同步默认参数',
+      body: '将 5 项 DLSS 5 滑块、自动蒙版、FG=2x、Reflex JIT(1)、Vsync=关、FOV=90° 及显示器推荐上限一键恢复为出厂推荐值；若自动生效开启会同步推送。'
+    },
+    btn_save_reload: {
+      title: '立即保存并热重载',
+      badge: '手动兜底',
+      body: '立即将当前所有参数写入游戏目录 xproc_mgpu.ini，并递增共享内存 reloadSeq 通知运行中的副卡 Worker 立刻重载配置。'
+    },
+    kpi_base_fps: {
+      title: '原始底帧 (Base FPS)',
+      badge: 'Process A',
+      body: '主渲染卡真实完成的原始渲染帧率与当前游戏分辨率 / DLSS 内部渲染分辨率。底帧越高，副卡插帧越丝滑、操作延迟越低。'
+    },
+    kpi_out_fps: {
+      title: '输出帧率 (Output FPS)',
+      badge: 'Process B',
+      body: '副卡经过 DLSS 5 与多帧生成后实际呈递给显示器的总帧率，同时显示当前生效的 FG 倍数、HDR/SDR 色彩空间与 FP8 模型。'
+    },
+    kpi_bridge_lat: {
+      title: '桥接延迟与 GPU 耗时',
+      badge: 'ms',
+      body: 'Bridge Lat 为跨进程传输与副卡管线引入的额外端到端延迟；GPU 为副卡单帧 DMA 拉取 + DLSS 5 + MFG 纯推理耗时；Skipped 为因主卡过快而丢弃的过期帧计数。'
+    },
+    kpi_signal_health: {
+      title: 'DLSS 信号捕获健康度',
+      badge: 'Depth / MV / Jit',
+      body: '统计主卡每帧成功捕获 Depth、MotionVectors 与相机 Jitter 的比例。正常游戏画面下应接近 100%；若长期为 0%，请确认游戏内已开启 DLSS SR / DLAA。'
+    },
+    hw_game_gpu: {
+      title: '主渲染卡硬件遥测 (NVML)',
+      badge: 'Process A',
+      body: '实时读取主渲染卡的功耗（W）、核心利用率（%）、核心温度（°C）与显存占用进度。即便未开启游戏也会以 1Hz 刷新。'
+    },
+    hw_worker_gpu: {
+      title: '副输出卡硬件遥测 (NVML)',
+      badge: 'Process B',
+      body: '实时读取副输出卡在运行 4K DLSS 5 与 MFG 时的功耗、核心负载、温度与显存占用，便于评估散热与算力余量。'
+    },
+    btn_export_zip: {
+      title: '一键导出诊断日志包',
+      badge: '自动脱敏',
+      body: '自动收集 producer.log、worker.log、xproc_mgpu.ini、bridge_manifest.json 与系统双卡遥测快照打包为桌面 ZIP（自动脱敏 Windows 用户名）以便排查反馈。'
+    },
+    rtss_preset: {
+      title: 'RTSS 双卡暗色玻璃 HUD 预设',
+      badge: '.ovl 模板',
+      body: '为 RivaTuner Statistics Server 提供与本控制端视觉统一的 36×12 双卡监控面板，可在游戏画面一角同时显示 Process A 与 Process B 的帧率、功耗与负载。'
+    },
+    btn_rtss_install: {
+      title: '一键安装 RTSS 预设',
+      badge: '自动备份',
+      body: '自动检测 RTSS Overlays 安装路径，先备份原有同名配置文件（.orig_bak）后写入 classic_dual_gpu.ovl；若提示权限不足，请以管理员身份运行本工具。'
+    },
+    btn_rtss_restore: {
+      title: '还原 RTSS 原始配置',
+      body: '恢复安装预设前备份的 .orig_bak 文件；若安装前原本没有该文件，则直接移除已安装的预设文件。'
+    }
+  },
+  en: {
+    nav_deploy: {
+      title: 'Quick Deploy',
+      badge: 'Page 1',
+      body: 'Assign Game/Worker GPU roles, scan your D3D12 game folder, verify local DLSS 5 / MFG libraries, and run one-click deploy, launch, or clean uninstall.'
+    },
+    nav_tuning: {
+      title: 'Live Tuning',
+      badge: 'Hot-Reload',
+      body: 'Tune DLSS 5 neural rendering presets & weights, Multi-Frame Generation (MFG), refresh cap, and low-latency pacing in real time (~50ms live apply while gaming).'
+    },
+    nav_monitor: {
+      title: 'Monitor & Diagnostics',
+      badge: '1Hz Telemetry',
+      body: 'Track native Base FPS, Worker Output FPS, added bridge latency, Depth/MVec/Jitter signal health, dual-GPU NVML hardware stats, and export diagnostics ZIPs.'
+    },
+    nav_extras: {
+      title: 'Extras & About',
+      badge: 'RTSS · MIT',
+      body: 'Install or restore the RTSS dual-GPU glass HUD overlay preset and review zero-proprietary-binary open-source compliance details.'
+    },
+    lang_switch: {
+      title: 'Language Switcher',
+      badge: '中文 / EN',
+      body: 'Instantly switch all UI labels, status messages, and hover tooltips between Simplified Chinese and English without restarting.',
+      note: 'Saved automatically to localStorage'
+    },
+    bridge_status: {
+      title: 'Cross-Process Bridge Status',
+      badge: 'Live',
+      body: 'BRIDGE ACTIVE indicates the game (Process A) and secondary worker (Process B) are connected via shared memory and processing frames; STANDBY means idle.'
+    },
+    display_summary: {
+      title: 'Primary Display Info',
+      badge: 'EDID',
+      body: 'Reads your active primary Windows monitor resolution and refresh rate to compute the recommended "Display Hz - 4" frame cap.'
+    },
+    active_exe: {
+      title: 'Active Target Process',
+      badge: 'Process A',
+      body: 'Displays the game executable currently streaming frames across the shared-memory bridge; shows IDLE when no bridged game is running.'
+    },
+    topo_badge: {
+      title: '3-Slot Ring Shared Heap',
+      badge: '~475 MB',
+      body: 'A 3-slot cross-adapter ring buffer shared between Process A and Process B, sized for 4K Color (including scRGB HDR), Depth, and RGBA16F MotionVectors without read/write tearing.'
+    },
+    game_gpu: {
+      title: 'Game GPU · Primary Render (Process A)',
+      badge: 'Headless Best',
+      badgeType: 'cyan',
+      body: 'Runs game rasterization/ray tracing and base DLSS upscaling. Pick a headless GPU (no monitor attached) so finished frames do not have to cross PCIe twice.',
+      note: 'Bound automatically via Windows UserGpuPreferences on deploy'
+    },
+    dma_link: {
+      title: 'PCIe Async DMA Transport',
+      badge: 'Non-Blocking',
+      body: 'Process A uses an independent Async COPY queue to push Color, Depth, and MotionVectors into the shared heap so game rendering never stalls waiting for AI inference.',
+      note: 'PCIe 4.0/5.0 x8 or wider recommended for both GPUs'
+    },
+    worker_gpu: {
+      title: 'DLSS 5 + MFG GPU · Display Worker (Process B)',
+      badge: 'Monitor Attached',
+      badgeType: 'green',
+      body: 'Pulls cross-adapter planes, executes 4K DLSS 5 neural rendering + 2x/3x/4x MFG, and presents via a topmost click-through overlay directly to your primary display.',
+      note: 'RTX 50 supports up to 4x MFG; RTX 40 up to 2x FG'
+    },
+    game_dir_input: {
+      title: 'Target Game Folder Path',
+      badge: 'Root-Aware',
+      body: 'Enter or paste the game root directory (or binary subfolder). Clicking Rescan automatically resolves nested paths such as bin\\x64 or Binaries\\Win64.'
+    },
+    btn_browse: {
+      title: 'Browse Game Folder',
+      body: 'Opens the Windows folder picker and automatically scans the selected game directory.'
+    },
+    btn_rescan: {
+      title: 'Rescan Directory & Health',
+      badge: 'Read-Only',
+      body: 'Re-detects target executables, recommended proxy DLL (version.dll / xinput1_4.dll), D3D12 barrier mode, local NGX DLL versions, and the 5-item DGNB deployment check.'
+    },
+    deploy_state: {
+      title: 'Deployment Health Status',
+      badge: '4-State Check',
+      body: 'Deployed · Latest means all binaries and bindings match this controller; Update Ready means an older file is present; Partial / Broken means some components are missing.'
+    },
+    proxy_chip: {
+      title: 'Injected Proxy DLL Type',
+      badge: 'Auto-Detected',
+      body: 'Inspects the target EXE import table to choose version.dll (for Streamline 2.x & most AAA titles) or xinput1_4.dll (for games importing XInput directly).'
+    },
+    barrier_chip: {
+      title: 'D3D12 Resource Barrier Mode',
+      badge: 'Legacy / Enhanced',
+      body: 'Standard D3D12 engines use Legacy Barriers (0); engines built on D3D12 Enhanced Barriers use Enhanced (1). Fine-tune under Live Tuning → Advanced Compatibility.'
+    },
+    target_exe: {
+      title: 'Target Game Executable (TargetExe)',
+      body: 'Restricts bridge activation to this exact process name so launchers, crash reporters, or helper tools in the same folder do not accidentally load the bridge.'
+    },
+    btn_pick_exe: {
+      title: 'Manually Pick Target EXE',
+      body: 'Browse directly for a specific .exe file if it does not appear in the auto-detected list.'
+    },
+    chk_proxy: {
+      title: 'Proxy DLL Check',
+      body: 'Verifies whether version.dll / xinput1_4.dll in the game folder was built by DGNB and matches the current dist\\core binary. Re-deploy to update outdated files.'
+    },
+    chk_worker: {
+      title: 'Worker Binary Check',
+      body: 'Verifies that xproc\\nvngx.dll_xproc_worker.exe exists and matches the current controller build. This process runs DLSS 5 + MFG on the secondary GPU.'
+    },
+    chk_ini: {
+      title: 'Bridge INI Config Check',
+      body: 'Verifies that xproc\\xproc_mgpu.ini exists and its TargetExe entry matches the currently selected game executable.'
+    },
+    chk_gpu_bind: {
+      title: 'Windows Game GPU Binding Check',
+      body: 'Verifies HKCU UserGpuPreferences binds the target EXE to your selected Game GPU so Windows never launches the game on the worker display card.'
+    },
+    chk_sl_guard: {
+      title: 'Streamline FG Guard',
+      badge: 'Anti-Conflict',
+      badgeType: 'amber',
+      body: 'Detects built-in sl.dlss_g.dll. During deploy it is safely shielded as .orig_bak to prevent conflicts with worker MFG; uninstalling restores it automatically.'
+    },
+    dll_dlssnr: {
+      title: 'DLSS 5 Neural Rendering Library (nvngx_dlssnr.dll)',
+      badge: 'Required',
+      badgeType: 'amber',
+      body: 'Proprietary DLSS 5 library loaded on the worker GPU (not bundled). Auto-detected from local NGX/driver/game folders, or pick manually; auto-selects newer sibling nvngx_dlssg.dll if present.'
+    },
+    dll_dlssg: {
+      title: 'DLSS-G Frame Generation Library (nvngx_dlssg.dll)',
+      badge: '310.9+ Needed',
+      badgeType: 'green',
+      body: 'Required for 2x / 3x / 4x MFG. Older builds (such as 310.1 in DriverStore) fail worker CreateFeature with 0xBAD00005 — always use v310.9 or newer.'
+    },
+    btn_deploy: {
+      title: 'One-Click Deploy Bridge',
+      badge: 'Safe Backup',
+      badgeType: 'green',
+      body: 'Writes xproc_mgpu.ini, copies latest Worker & proxy DLL, backs up existing DLLs / sl.dlss_g.dll (.orig_bak), sets Game GPU registry preference, and saves bridge_manifest.json.'
+    },
+    btn_launch: {
+      title: 'Launch Target Game',
+      body: 'Starts the currently selected Target EXE directly. Make sure you have run One-Click Deploy first.'
+    },
+    btn_uninstall: {
+      title: 'Clean Uninstall & Restore',
+      badge: 'Full Revert',
+      body: 'Uses bridge_manifest.json to remove injected DLLs and xproc\\ files, restoring any backed-up .orig_bak files and original Windows GPU registry settings.'
+    },
+    deployed_games_card: {
+      title: 'Detected Deployed DGNB Games',
+      body: 'Scans deployment history, Windows GPU preferences, and common game drives to list every DGNB-bridged game and its file health for 1-click loading or removal.'
+    },
+    btn_scan_deployed: {
+      title: 'Scan Deployed Games',
+      body: 'Immediately scans local drives for deployed DGNB installations and refreshes each entry’s proxy/worker status.'
+    },
+    preset_full: {
+      title: 'Full-FP8 Neural Rendering Model',
+      badge: 'Best Quality',
+      badgeType: 'green',
+      body: 'Full-parameter FP8 model delivering the richest material, lighting, and structural reconstruction. Ideal for dual RTX 5090 or maximum visual fidelity.',
+      note: 'In-game hotkey: Ctrl + Alt + F8'
+    },
+    preset_light: {
+      title: 'Light-FP8 Neural Rendering Model',
+      badge: 'Faster Inference',
+      badgeType: 'cyan',
+      body: 'Lower per-frame inference cost than Full-FP8, suited for 144Hz–240Hz high-refresh targets or higher MFG multipliers on mid-tier worker GPUs.',
+      note: 'In-game hotkey: Ctrl + Alt + F8'
+    },
+    slider_intensity: {
+      title: 'Intensity',
+      badge: 'Default: 1.20',
+      body: 'Controls overall DLSS 5 neural rendering strength (0.00–2.00). 0.00 stays close to native; 1.00–1.30 balances detail enhancement and realism.',
+      note: 'Hotkeys: Ctrl+Alt+F9(-0.05) / F11(+0.05) · Dbl-click value to reset'
+    },
+    slider_tone: {
+      title: 'ToneStrength',
+      badge: 'Default: 0.60',
+      body: 'Adjusts how strongly neural rendering reshapes global lighting contrast, tonal curve, and highlights (0.00–1.00). Lower values preserve native color grading.',
+      note: 'Double-click the value to reset to 0.60'
+    },
+    slider_structure: {
+      title: 'StructureStrength',
+      badge: 'Default: 1.00',
+      body: 'Controls geometric edge and high-frequency surface texture reconstruction (0.00–2.00). Recommended range 0.80–1.20; lower slightly if edges look oversharpened.',
+      note: 'Double-click the value to reset to 1.00'
+    },
+    slider_skin: {
+      title: 'SkinStrength',
+      badge: 'Default: 1.00',
+      body: 'Independently tunes neural reconstruction on character faces and skin textures (0.00–2.00). Reduce if skin appears over-textured without affecting scenery.',
+      note: 'Double-click the value to reset to 1.00'
+    },
+    slider_style: {
+      title: 'Style Weight',
+      badge: 'Default: 0.00',
+      body: 'Controls artistic stylization weight (0.00–1.00). Keep at 0.00 for faithful photorealism, or raise for a stronger stylized cinematic look.',
+      note: 'Double-click the value to reset to 0.00'
+    },
+    use_automask: {
+      title: 'Auto Mask Protection (UseAutoMask)',
+      badge: 'Recommended',
+      badgeType: 'green',
+      body: 'Automatically masks out HUD overlays, text, and translucent UI layers to prevent neural distortion or shimmering around on-screen elements.'
+    },
+    nr_passes_group: {
+      title: 'DLSS 5 Neural Render Passes (NRPasses)',
+      badge: 'Experimental',
+      badgeType: 'amber',
+      body: 'Selects whether the worker GPU runs 1 or 2 chained DLSS 5 neural rendering passes per frame. 2-Pass chains two fully independent DLSS 5 instances (Pass 1 output feeds Pass 2 input) for deeper material and lighting refinement.'
+    },
+    nr_pass_1: {
+      title: '1 Pass · Single Neural Pass (Default)',
+      badge: 'Recommended',
+      badgeType: 'green',
+      body: 'Runs a single DLSS 5 neural rendering pass with the lowest worker compute cost and latency—ideal for most quality and high-refresh targets.'
+    },
+    nr_pass_2: {
+      title: '2 Pass · Chained Dual Instances (Experimental)',
+      badge: '~2x Compute',
+      badgeType: 'amber',
+      body: 'Allocates two independent DLSS 5 NGX handles in series, each maintaining its own temporal history buffer to avoid cross-pass ghosting or flicker. Roughly doubles worker neural compute time; start with low Pass 2 intensity.'
+    },
+    nr_pass2_preset_full: {
+      title: 'Pass 2 · Full-FP8 Model',
+      badge: 'Max Detail',
+      body: 'Runs the full-parameter FP8 model on the second pass for maximum refinement, at the highest worker GPU time cost. Best reserved for 1x/2x FG with ample worker headroom.'
+    },
+    nr_pass2_preset_light: {
+      title: 'Pass 2 · Light-FP8 Model (Recommended)',
+      badge: 'Faster',
+      badgeType: 'green',
+      body: 'Uses the lightweight FP8 model on Pass 2 to gently polish Pass 1 output while keeping secondary GPU latency manageable.'
+    },
+    slider_pass2_intensity: {
+      title: 'Pass 2 Intensity (NRPass2Intensity)',
+      badge: 'Default: 0.50',
+      body: 'Controls how strongly the second neural pass modifies Pass 1 output (0.00–2.00). Because it compounds on top of Pass 1, high values can over-process details—start around 0.30–0.60.',
+      note: 'Double-click the value to reset to 0.50'
+    },
+    fg_multi_group: {
+      title: 'MFG Multiplier (FGMulti)',
+      badge: 'Worker GPU',
+      body: 'Sets total output frame multiplier per real game frame. Runs exclusively on the secondary Worker GPU without costing Game GPU performance.',
+      note: 'In-game hotkey: Ctrl + Alt + F5'
+    },
+    fg_1x: {
+      title: 'OFF (1x · No Frame Gen)',
+      badge: 'DLSS 5 Only',
+      body: 'Disables frame generation and outputs 1:1 DLSS 5 neural-rendered frames from the worker GPU. Ideal for baseline comparisons or max-refresh native FPS.'
+    },
+    fg_2x: {
+      title: '2x Frame Generation (1 Real + 1 Gen)',
+      badge: 'Recommended',
+      badgeType: 'green',
+      body: 'Generates 1 AI frame per real game frame (2x output FPS). Best balance of low latency and minimal artifacts; supported on RTX 40 and RTX 50 worker GPUs.'
+    },
+    fg_3x: {
+      title: '3x Multi-Frame Gen (1 Real + 2 Gen)',
+      badge: 'RTX 50 Only',
+      badgeType: 'cyan',
+      body: 'Generates 2 AI intermediate frames per real frame, ideal for pushing 50–70 base fps up to 144Hz–240Hz monitors. Requires an RTX 50 Series worker GPU.'
+    },
+    fg_4x: {
+      title: '4x Ultra MFG (1 Real + 3 Gen)',
+      badge: 'RTX 50 Only',
+      badgeType: 'cyan',
+      body: 'Generates 3 AI intermediate frames per real frame for ultra-high-refresh 240Hz+ monitors. Watch for optical-flow artifacts during fast camera pans if base FPS is low.'
+    },
+    refresh_limit: {
+      title: 'Output Refresh Cap (RefreshLimitHz)',
+      badge: '0 = Unlimited',
+      body: 'Caps the worker presentation thread output rate (Hz). Set 0 for uncapped output; on G-Sync / VRR monitors, "Display Hz - 4" (e.g. 140 for 144Hz) keeps VRR active.'
+    },
+    btn_match_hz: {
+      title: 'Match Display Hz - 4',
+      badge: 'VRR Best',
+      badgeType: 'green',
+      body: 'Sets RefreshLimitHz to 4 Hz below your primary display refresh rate (e.g. 144Hz → 140) so output never hits VSync ceiling latency.'
+    },
+    btn_unlimited_hz: {
+      title: 'Set Unlimited (0)',
+      body: 'Sets RefreshLimitHz to 0, removing the worker output cap for uncapped benchmarking or external frame limiters.'
+    },
+    low_latency_group: {
+      title: 'Game GPU Low-Latency Pacing (LowLatencyMode)',
+      badge: 'Process A',
+      body: 'Controls how aggressively the Game GPU render queue is bounded relative to the worker ring buffer, balancing GPU throughput and input latency.'
+    },
+    llm_0: {
+      title: 'OFF (0 · No Render Queue Limit)',
+      body: 'Leaves Game GPU submission unrestricted (relying only on the 3-Slot Ring to prevent overwrites). Maximum throughput, but 2–3 frames can queue at 99% GPU load.'
+    },
+    llm_1: {
+      title: 'Reflex JIT (1 · Dynamic JIT Pacing)',
+      badge: 'Recommended',
+      badgeType: 'green',
+      body: 'Reflex-style dynamic just-in-time sleep that bounds the Game GPU queue to ≤1 frame, delivering snappy input latency without sacrificing base FPS.'
+    },
+    llm_2: {
+      title: 'Ultra 0-Queue (2 · Strict Zero Backlog)',
+      badge: 'Min Latency',
+      badgeType: 'amber',
+      body: 'Forces the Game GPU to wait until the worker consumes the previous frame before submitting the next. Lowest possible latency, with a slight base-FPS trade-off.'
+    },
+    vsync: {
+      title: 'Zero-Tearing VSync (Vsync)',
+      badge: 'OFF for VRR',
+      body: 'Disables ALLOW_TEARING for tear-free fixed-refresh displays. Keep OFF on G-Sync / VRR monitors to avoid 2x FG beat-frequency judder and ~3–4ms extra latency.'
+    },
+    producer_pacing: {
+      title: 'Adaptive Producer Pacing (ProducerPacing)',
+      badge: 'Recommended',
+      badgeType: 'green',
+      body: 'Feedback-paces the Game GPU against the worker 3-Slot Ring consumption rate and refresh cap, preventing wasted skipped frames and excess power/bandwidth draw.'
+    },
+    auto_arm: {
+      title: 'Auto-Arm Bridge on Launch (AutoArm)',
+      badge: 'Hotkey F10',
+      body: 'Automatically enables the worker DLSS 5 + MFG overlay as soon as D3D12 frames and DLSS inputs are detected. Disable to start unbridged and toggle via Ctrl+Alt+F10.'
+    },
+    pause_unfocused: {
+      title: 'Pause Overlay When Unfocused',
+      badge: 'Alt-Tab Safe',
+      body: 'Hides the topmost worker overlay when switching away from the game. On dual-monitor setups, focusing this dashboard automatically bypasses the pause so live previews stay active.'
+    },
+    adv_compat: {
+      title: 'Advanced Compatibility (Custom D3D12)',
+      badge: 'Collapsible',
+      body: 'Engine-specific overrides for D3D12 barrier types, depth inversion, motion vector polarity, and camera FOV. Leave at defaults for standard games.'
+    },
+    enh_barriers: {
+      title: 'D3D12 Barrier Mode (EnhancedBarriers)',
+      badge: 'Restart Req.',
+      body: 'Auto (-1) detects the engine automatically; Legacy (0) uses traditional ResourceBarrier; Enhanced (1) uses ID3D12GraphicsCommandList7::Barrier.'
+    },
+    fg_fov: {
+      title: 'Camera Horizontal FOV (FGFovDeg)',
+      badge: 'Default: 90°',
+      body: 'Horizontal field-of-view estimate passed to DLSS-G optical flow (40°–140°). Matching your in-game FOV improves edge stability during fast camera turns.'
+    },
+    depth_inverted: {
+      title: 'Reversed-Z Depth (DepthInverted)',
+      badge: 'Default ON',
+      body: 'Indicates whether the game depth buffer uses Reversed-Z (near=1.0, far=0.0), which nearly all modern D3D12 games use. Disable only if occlusion looks inverted.'
+    },
+    fg_invert_mv: {
+      title: 'Invert FG Motion Vectors (FGInvertMV)',
+      badge: 'Hotkey F4',
+      body: 'Flips motion vector polarity fed into DLSS-G. Enable if moving objects or camera pans show reverse-direction ghosting or judder under Frame Generation.',
+      note: 'In-game hotkey: Ctrl + Alt + F4'
+    },
+    live_auto_apply: {
+      title: 'Live Auto-Apply',
+      badge: 'Default ON',
+      badgeType: 'green',
+      body: 'Automatically writes INI and triggers ~50ms in-game hot-reload whenever you drag sliders (80ms coalesced), click steppers, or toggle switches.'
+    },
+    btn_reset_defaults: {
+      title: 'Reset Tuning Defaults',
+      body: 'Restores the 5 DLSS 5 sliders, UseAutoMask, FG=2x, Reflex JIT(1), VSync=OFF, FOV=90°, and recommended display cap to factory defaults (and pushes live if Auto-Apply is ON).'
+    },
+    btn_save_reload: {
+      title: 'Save & Reload Now',
+      badge: 'Manual Fallback',
+      body: 'Immediately writes all current settings to xproc_mgpu.ini and increments shared-memory reloadSeq so the running worker reloads without restarting.'
+    },
+    kpi_base_fps: {
+      title: 'Base FPS (Game GPU)',
+      badge: 'Process A',
+      body: 'True native frame rate rendered by the Game GPU alongside output and internal DLSS render resolutions. Higher base FPS yields smoother FG and lower latency.'
+    },
+    kpi_out_fps: {
+      title: 'Output FPS (Worker GPU)',
+      badge: 'Process B',
+      body: 'Final frame rate presented to the display after DLSS 5 + MFG, along with active FG multiplier, HDR/SDR color format, and FP8 preset.'
+    },
+    kpi_bridge_lat: {
+      title: 'Bridge Latency & GPU Time',
+      badge: 'ms',
+      body: 'Bridge Lat is extra end-to-end delay added by cross-process transport; GPU is worker DMA pull + DLSS 5 + MFG compute time; Skipped counts stale frames dropped when Process A outpaces Process B.'
+    },
+    kpi_signal_health: {
+      title: 'DLSS Signal Capture Health',
+      badge: 'Depth / MV / Jit',
+      body: 'Percentage of frames successfully capturing Depth, MotionVectors, and camera Jitter. Should stay near 100% in-game; 0% usually means DLSS SR / DLAA is disabled in game settings.'
+    },
+    hw_game_gpu: {
+      title: 'Game GPU Telemetry (NVML)',
+      badge: 'Process A',
+      body: 'Live power draw (W), core utilization (%), temperature (°C), and VRAM usage bar for the primary render GPU, polled at 1Hz even on desktop.'
+    },
+    hw_worker_gpu: {
+      title: 'Worker GPU Telemetry (NVML)',
+      badge: 'Process B',
+      body: 'Live power draw, core load, temperature, and VRAM footprint of the secondary GPU running 4K DLSS 5 + MFG.'
+    },
+    btn_export_zip: {
+      title: 'Export Diagnostics ZIP',
+      badge: 'Redacted',
+      body: 'Packages producer.log, worker.log, xproc_mgpu.ini, bridge_manifest.json, and dual-GPU hardware telemetry into a Desktop ZIP (redacting your Windows username).'
+    },
+    rtss_preset: {
+      title: 'RTSS Dual-GPU Glass HUD Preset',
+      badge: '.ovl Overlay',
+      body: 'Installs a matching 36×12 dark glass RivaTuner overlay showing Process A and Process B FPS, power, temperature, and GPU load side-by-side in-game.'
+    },
+    btn_rtss_install: {
+      title: 'Install RTSS Preset',
+      badge: 'Auto Backup',
+      body: 'Detects your RTSS Overlays folder, backs up any existing files (.orig_bak), and copies classic_dual_gpu.ovl. Run as Administrator if UAC blocks Program Files writes.'
+    },
+    btn_rtss_restore: {
+      title: 'Restore RTSS Backup',
+      body: 'Restores the pre-install .orig_bak overlay backup, or removes classic_dual_gpu.ovl cleanly if no prior file existed.'
+    }
+  }
+};
+
+let tipShowTimer = null;
+let activeTipTarget = null;
+let lastTipClosedAt = 0;
+
+function hideTooltip() {
+  if (tipShowTimer) {
+    clearTimeout(tipShowTimer);
+    tipShowTimer = null;
+  }
+  activeTipTarget = null;
+  const el = document.getElementById('dgnbTooltip');
+  if (el && el.classList.contains('visible')) {
+    el.classList.remove('visible');
+    el.setAttribute('aria-hidden', 'true');
+    lastTipClosedAt = performance.now();
+  }
+}
+
+function renderTooltipContent(key) {
+  const dict = TIPS[STATE.lang] || TIPS.en;
+  const data = dict[key] || TIPS.en[key];
+  if (!data) return false;
+
+  const titleEl = document.getElementById('dgnbTooltipTitle');
+  const badgeEl = document.getElementById('dgnbTooltipBadge');
+  const bodyEl = document.getElementById('dgnbTooltipBody');
+  const noteEl = document.getElementById('dgnbTooltipNote');
+
+  titleEl.textContent = data.title || '';
+  if (data.badge) {
+    badgeEl.textContent = data.badge;
+    badgeEl.className = 'dgnb-tooltip-badge' + (data.badgeType ? (' ' + data.badgeType) : '');
+  } else {
+    badgeEl.textContent = '';
+    badgeEl.className = 'dgnb-tooltip-badge hidden';
+  }
+  bodyEl.textContent = data.body || '';
+  if (data.note) {
+    noteEl.textContent = data.note;
+    noteEl.className = 'dgnb-tooltip-note';
+  } else {
+    noteEl.textContent = '';
+    noteEl.className = 'dgnb-tooltip-note hidden';
+  }
+  return true;
+}
+
+function positionTooltip(anchor) {
+  const tip = document.getElementById('dgnbTooltip');
+  if (!tip || !anchor || !anchor.isConnected) return;
+
+  const rect = anchor.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return;
+
+  const tipW = tip.offsetWidth;
+  const tipH = tip.offsetHeight;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const pad = 12;
+  const gap = 8;
+
+  const spaceAbove = rect.top - pad;
+  const spaceBelow = vh - rect.bottom - pad;
+  let top;
+  if (spaceAbove >= tipH + gap && (spaceAbove >= spaceBelow || spaceBelow < tipH + gap)) {
+    top = rect.top - tipH - gap;
+  } else if (spaceBelow >= tipH + gap) {
+    top = rect.bottom + gap;
+  } else {
+    top = (spaceBelow >= spaceAbove) ? (rect.bottom + gap) : (rect.top - tipH - gap);
+  }
+  top = Math.max(pad, Math.min(vh - tipH - pad, top));
+
+  let left = rect.left + (rect.width / 2) - (tipW / 2);
+  left = Math.max(pad, Math.min(vw - tipW - pad, left));
+
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function showTooltipFor(target) {
+  if (!target || !target.isConnected) return;
+  const key = target.getAttribute('data-tip');
+  if (!key || !renderTooltipContent(key)) return;
+  const tip = document.getElementById('dgnbTooltip');
+  if (!tip) return;
+  positionTooltip(target);
+  tip.classList.add('visible');
+  tip.setAttribute('aria-hidden', 'false');
+}
+
+function scheduleTooltipFor(target) {
+  if (!target) return;
+  if (activeTipTarget === target && (tipShowTimer || document.getElementById('dgnbTooltip')?.classList.contains('visible'))) {
+    return;
+  }
+  if (tipShowTimer) {
+    clearTimeout(tipShowTimer);
+    tipShowTimer = null;
+  }
+  activeTipTarget = target;
+  const delay = (performance.now() - lastTipClosedAt < 300) ? 60 : 180;
+  tipShowTimer = setTimeout(() => {
+    tipShowTimer = null;
+    if (activeTipTarget === target) {
+      showTooltipFor(target);
+    }
+  }, delay);
+}
+
+function refreshActiveTooltip() {
+  const tip = document.getElementById('dgnbTooltip');
+  if (activeTipTarget && tip && tip.classList.contains('visible')) {
+    showTooltipFor(activeTipTarget);
+  }
+}
+
+function initTooltips() {
+  if (window.__dgnbTooltipsInit) return;
+  window.__dgnbTooltipsInit = true;
+
+  document.addEventListener('mouseover', (e) => {
+    const rawTarget = e.target;
+    if (!(rawTarget instanceof Element)) return;
+    // Let native title tooltips (e.g. truncated DLL path or dblclick value badge) display cleanly without overlapping
+    const nativeTitledChild = rawTarget.closest('.dll-path, .slider-val, .step-btn');
+    if (nativeTitledChild && nativeTitledChild.getAttribute('title')) {
+      hideTooltip();
+      return;
+    }
+    const target = rawTarget.closest('[data-tip]');
+    if (!target) {
+      hideTooltip();
+      return;
+    }
+    scheduleTooltipFor(target);
+  });
+
+  document.addEventListener('mouseout', (e) => {
+    if (!activeTipTarget) return;
+    const rel = e.relatedTarget;
+    if (rel instanceof Node && activeTipTarget.contains(rel)) {
+      if (rel instanceof Element) {
+        const nativeTitledChild = rel.closest('.dll-path, .slider-val, .step-btn');
+        if (nativeTitledChild && nativeTitledChild.getAttribute('title')) {
+          hideTooltip();
+          return;
+        }
+        const innerTip = rel.closest('[data-tip]');
+        if (innerTip && innerTip !== activeTipTarget) {
+          scheduleTooltipFor(innerTip);
+        }
+      }
+      return;
+    }
+    if (rel instanceof Element) {
+      const nextTip = rel.closest('[data-tip]');
+      if (nextTip) {
+        scheduleTooltipFor(nextTip);
+        return;
+      }
+    }
+    hideTooltip();
+  });
+
+  document.addEventListener('focusin', (e) => {
+    if (!(e.target instanceof Element)) return;
+    const target = e.target.closest('[data-tip]');
+    if (target) scheduleTooltipFor(target);
+  });
+
+  document.addEventListener('focusout', () => {
+    hideTooltip();
+  });
+
+  document.addEventListener('pointerdown', hideTooltip, true);
+  document.addEventListener('wheel', hideTooltip, { capture: true, passive: true });
+  document.addEventListener('scroll', hideTooltip, true);
+  document.addEventListener('change', hideTooltip, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') hideTooltip();
+  });
+  window.addEventListener('blur', hideTooltip);
+}
+
+function applyI18nToDom() {
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    el.title = t(el.dataset.i18nTitle);
+  });
+  updatePageHeader();
+}
+
+function switchPage(page) {
+  STATE.page = page;
+  document.querySelectorAll('.nav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.page === page);
+  });
+  document.querySelectorAll('.page').forEach((sec) => {
+    sec.classList.toggle('active', sec.id === `page-${page}`);
+  });
+  updatePageHeader();
+}
+
+function updatePageHeader() {
+  const titleMap = {
+    deploy: ['nav_deploy', 'sub_deploy'],
+    tuning: ['nav_tuning', 'sub_tuning'],
+    monitor: ['nav_monitor', 'sub_monitor'],
+    extras: ['nav_extras', 'sub_extras']
+  };
+  const [tk, sk] = titleMap[STATE.page] || titleMap.deploy;
+  document.getElementById('pageHeading').textContent = t(tk);
+  document.getElementById('pageSub').textContent = t(sk);
+}
+
+function showToast(msg, kind = 'ok') {
+  STATE.lastToast = { key: null, suffix: '', kind };
+  const bar = document.getElementById('toastBar');
+  const txt = document.getElementById('toastText');
+  bar.className = `toast-bar ${kind}`;
+  txt.textContent = msg;
+}
+
+function showToastKey(key, suffix = '', kind = 'ok') {
+  STATE.lastToast = { key, suffix, kind };
+  const bar = document.getElementById('toastBar');
+  const txt = document.getElementById('toastText');
+  bar.className = `toast-bar ${kind}`;
+  txt.textContent = t(key) + suffix;
+}
+
+function fmtHex32(n) {
+  return '0x' + ((n >>> 0).toString(16).toUpperCase().padStart(8, '0'));
+}
+
+function renderSystemInfo() {
+  const info = STATE.sysInfo;
+  if (!info) return;
+  const gpus = info.gpus || [];
+  document.getElementById('singleGpuBanner').classList.toggle('hidden', gpus.length >= 2);
+  document.getElementById('sidebarVersion').textContent = `v${info.appVersion || '0.4.26'} · DUAL-GPU`;
+  document.getElementById('aboutVersionVal').textContent = `v${info.appVersion || '0.4.26'}`;
+
+  if (info.display) {
+    document.getElementById('displaySummaryChip').textContent =
+      `${info.display.width}×${info.display.height} @ ${info.display.refreshHz}Hz`;
+  }
+
+  const gameSel = document.getElementById('gameGpuSelect');
+  const workSel = document.getElementById('workerGpuSelect');
+  gameSel.innerHTML = '';
+  workSel.innerHTML = '';
+
+  gpus.forEach((g) => {
+    const label = `[#${g.index}] ${g.name} (${Math.round(g.vramMiB / 1024)}GB${g.hasDisplay ? ' · ' + t('badge_primary_display') : ''})`;
+    const o1 = new Option(label, String(g.index));
+    const o2 = new Option(label, String(g.index));
+    gameSel.add(o1);
+    workSel.add(o2);
+  });
+
+  if (gpus.length > 0) {
+    if (STATE.gameGpuIndex === null || !gpus.some((g) => g.index === STATE.gameGpuIndex)) {
+      STATE.gameGpuIndex = info.recommendedGameGpuIndex ?? gpus[0].index;
+    }
+    if (STATE.workerGpuIndex === null || !gpus.some((g) => g.index === STATE.workerGpuIndex)) {
+      STATE.workerGpuIndex = info.recommendedWorkerGpuIndex ?? gpus[gpus.length - 1].index;
+    }
+    if (gpus.length >= 2 && STATE.gameGpuIndex === STATE.workerGpuIndex) {
+      const alt = gpus.find((g) => g.index !== STATE.gameGpuIndex);
+      if (alt) STATE.workerGpuIndex = alt.index;
+    }
+    gameSel.value = String(STATE.gameGpuIndex);
+    workSel.value = String(STATE.workerGpuIndex);
+  }
+  updateGpuCardsMeta();
+  renderRtssInfo(info.rtss);
+}
+
+function getGpuByIndex(idx) {
+  return (STATE.sysInfo?.gpus || []).find((g) => g.index === idx) || null;
+}
+
+function onGpuSelectionChanged(changedRole) {
+  const gpus = STATE.sysInfo?.gpus || [];
+  const oldGameIdx = STATE.gameGpuIndex;
+  const oldWorkerIdx = STATE.workerGpuIndex;
+  let newGameIdx = parseInt(document.getElementById('gameGpuSelect').value, 10);
+  let newWorkerIdx = parseInt(document.getElementById('workerGpuSelect').value, 10);
+  if (Number.isNaN(newGameIdx)) newGameIdx = 0;
+  if (Number.isNaN(newWorkerIdx)) newWorkerIdx = 0;
+
+  let swapped = false;
+  if (gpus.length >= 2) {
+    if (changedRole === 'game' && newGameIdx === oldWorkerIdx) {
+      newWorkerIdx = (oldGameIdx !== null && oldGameIdx !== newGameIdx && gpus.some((g) => g.index === oldGameIdx))
+        ? oldGameIdx
+        : (gpus.find((g) => g.index !== newGameIdx)?.index ?? newWorkerIdx);
+      swapped = true;
+    } else if (changedRole === 'worker' && newWorkerIdx === oldGameIdx) {
+      newGameIdx = (oldWorkerIdx !== null && oldWorkerIdx !== newWorkerIdx && gpus.some((g) => g.index === oldWorkerIdx))
+        ? oldWorkerIdx
+        : (gpus.find((g) => g.index !== newWorkerIdx)?.index ?? newGameIdx);
+      swapped = true;
+    } else if (newGameIdx === newWorkerIdx) {
+      const alt = gpus.find((g) => g.index !== newGameIdx);
+      if (alt) {
+        if (changedRole === 'game') newWorkerIdx = alt.index;
+        else newGameIdx = alt.index;
+        swapped = true;
+      }
+    }
+  }
+
+  STATE.gameGpuIndex = newGameIdx;
+  STATE.workerGpuIndex = newWorkerIdx;
+  document.getElementById('gameGpuSelect').value = String(newGameIdx);
+  document.getElementById('workerGpuSelect').value = String(newWorkerIdx);
+  updateGpuCardsMeta();
+  if (STATE.telemetry) applyTelemetry(STATE.telemetry);
+  if (swapped) {
+    showToastKey('toast_gpu_swapped', '', 'ok');
+  }
+}
+
+function updateGpuCardsMeta() {
+  const gGpu = getGpuByIndex(STATE.gameGpuIndex);
+  const wGpu = getGpuByIndex(STATE.workerGpuIndex);
+
+  if (gGpu) {
+    document.getElementById('gameGpuBadge').textContent = gGpu.hasDisplay ? t('badge_primary_display') : t('badge_headless');
+    document.getElementById('gameGpuMeta').textContent =
+      `Bus ${gGpu.pciBus} · LUID ${gGpu.luidLowHex || fmtHex32(gGpu.luidLow)} · ${(gGpu.vramMiB / 1024).toFixed(1)} GB`;
+  }
+  if (wGpu) {
+    document.getElementById('workerGpuBadge').textContent = wGpu.hasDisplay ? t('badge_primary_display') : t('badge_headless');
+    document.getElementById('workerGpuMeta').textContent =
+      `Bus ${wGpu.pciBus} · LUID ${wGpu.luidLowHex || fmtHex32(wGpu.luidLow)} · Max FG ${wGpu.maxFg}x`;
+    applyFgCap(wGpu.maxFg || 4);
+  }
+}
+
+function applyFgCap(maxFg) {
+  document.getElementById('workerMaxFgChip').textContent = `Max ${maxFg}x`;
+  document.querySelectorAll('#fgSegGroup .seg-btn').forEach((btn) => {
+    const fg = parseInt(btn.dataset.fg, 10);
+    btn.disabled = fg > maxFg;
+  });
+  if (STATE.fgMulti > maxFg) {
+    const prevSuppress = STATE.suppressLiveApply;
+    STATE.suppressLiveApply = true;
+    try {
+      setFgMulti(maxFg);
+    } finally {
+      STATE.suppressLiveApply = prevSuppress;
+    }
+  }
+}
+
+async function browseGameDir() {
+  try {
+    const res = await rpc('browseFolder', { title: t('ph_game_dir') });
+    if (!res.cancelled && res.path) {
+      document.getElementById('gameDirInput').value = res.path;
+      await rescanGameDir();
+    }
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+async function rescanGameDir(silent = false) {
+  const path = document.getElementById('gameDirInput').value.trim();
+  if (!path) {
+    if (!silent) showToastKey('toast_need_dir', '', 'warn');
+    return;
+  }
+  try {
+    const scan = await rpc('scanGameDir', { path });
+    STATE.scan = scan;
+    if (scan.resolvedFromRoot && scan.path) {
+      document.getElementById('gameDirInput').value = scan.path;
+    }
+    if (scan.snippetPath) STATE.snippetPath = scan.snippetPath;
+    if (scan.dlssgPath) STATE.dlssgPath = scan.dlssgPath;
+    STATE.snippetInfo = scan.snippetInfo || null;
+    STATE.dlssgInfo = scan.dlssgInfo || null;
+    if (scan.valid && scan.config) applyConfigToUi(scan.config);
+    renderScanState();
+    if (!silent) {
+      if (scan.resolvedFromRoot && scan.path) {
+        showToastKey('toast_resolved_root', scan.path, 'ok');
+      } else if (scan.valid) {
+        showToastKey('toast_scan_ok', scan.defaultTargetExe || scan.path, 'ok');
+      } else {
+        showToastKey('toast_scan_invalid', '', 'warn');
+      }
+    }
+  } catch (e) {
+    if (!silent) showToast(e.message, 'err');
+  }
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getDeployStatusMeta(status) {
+  if (status === 'deployed_latest') return { cls: 'chip green', text: t('state_deployed_latest') };
+  if (status === 'deployed_outdated') return { cls: 'chip amber', text: t('state_deployed_outdated') };
+  if (status === 'partial') return { cls: 'chip rose', text: t('state_partial') };
+  return { cls: 'chip', text: t('state_not_deployed') };
+}
+
+function renderDeployChecks(s) {
+  const row = document.getElementById('deployChecksRow');
+  if (!row) return;
+  if (!s || !s.valid) {
+    row.classList.add('hidden');
+    row.innerHTML = '';
+    return;
+  }
+
+  const d = s.deployment || {};
+  const c = d.checks || (s.deployment ? d : {
+    proxyIsDgnb: !!s.deployed,
+    proxyUpToDate: !!s.deployed,
+    workerPresent: !!s.deployed,
+    workerUpToDate: !!s.deployed,
+    iniPresent: !!s.deployed,
+    iniTargetMatch: !!s.deployed,
+    gpuBindingPresent: !!s.deployed,
+    streamlineDlssGUnshielded: 0,
+    streamlineDlssGShielded: 0
+  });
+
+  const pills = [];
+  const proxyName = escapeHtml(d.proxyDll || s.proxyDll || 'Proxy');
+  if (c.proxyIsDgnb && c.proxyUpToDate) {
+    pills.push(`<span class="check-pill ok" data-tip="chk_proxy">✔ ${proxyName} ${escapeHtml(t('chk_proxy_latest'))}</span>`);
+  } else if (c.proxyIsDgnb && !c.proxyUpToDate) {
+    pills.push(`<span class="check-pill warn" data-tip="chk_proxy">↻ ${proxyName} ${escapeHtml(t('chk_proxy_outdated'))}</span>`);
+  } else {
+    pills.push(`<span class="check-pill miss" data-tip="chk_proxy">✖ ${escapeHtml(t('chk_proxy_missing'))}</span>`);
+  }
+
+  if (c.workerPresent && c.workerUpToDate) {
+    pills.push(`<span class="check-pill ok" data-tip="chk_worker">✔ ${escapeHtml(t('chk_worker_latest'))}</span>`);
+  } else if (c.workerPresent && !c.workerUpToDate) {
+    pills.push(`<span class="check-pill warn" data-tip="chk_worker">↻ ${escapeHtml(t('chk_worker_outdated'))}</span>`);
+  } else {
+    pills.push(`<span class="check-pill miss" data-tip="chk_worker">✖ ${escapeHtml(t('chk_worker_missing'))}</span>`);
+  }
+
+  if (c.iniPresent && c.iniTargetMatch) {
+    pills.push(`<span class="check-pill ok" data-tip="chk_ini">✔ ${escapeHtml(t('chk_ini_ready'))}</span>`);
+  } else if (c.iniPresent && !c.iniTargetMatch) {
+    pills.push(`<span class="check-pill warn" data-tip="chk_ini">⚠ ${escapeHtml(t('chk_ini_mismatch'))}</span>`);
+  } else {
+    pills.push(`<span class="check-pill miss" data-tip="chk_ini">✖ ${escapeHtml(t('chk_ini_missing'))}</span>`);
+  }
+
+  if (c.gpuBindingPresent) {
+    pills.push(`<span class="check-pill ok" data-tip="chk_gpu_bind">✔ ${escapeHtml(t('chk_gpu_bound'))}</span>`);
+  } else {
+    pills.push(`<span class="check-pill miss" data-tip="chk_gpu_bind">✖ ${escapeHtml(t('chk_gpu_unbound'))}</span>`);
+  }
+
+  const unshielded = Number(c.streamlineDlssGUnshielded || 0);
+  const shielded = Number(c.streamlineDlssGShielded || 0);
+  if (unshielded > 0 || shielded > 0) {
+    if (unshielded === 0) {
+      pills.push(`<span class="check-pill ok" data-tip="chk_sl_guard">✔ ${escapeHtml(t('chk_sl_shielded'))}</span>`);
+    } else {
+      pills.push(`<span class="check-pill warn" data-tip="chk_sl_guard">⚠ ${escapeHtml(t('chk_sl_unshielded'))}</span>`);
+    }
+  }
+
+  row.innerHTML = pills.join('');
+  row.classList.remove('hidden');
+}
+
+function renderScanState() {
+  const s = STATE.scan;
+  const exeSel = document.getElementById('targetExeSelect');
+  exeSel.innerHTML = '';
+
+  const depChip = document.getElementById('deployStateChip');
+  if (s) {
+    const enhVal = s.recommendedEnhancedBarriers;
+    document.getElementById('detectedBarrierChip').textContent =
+      enhVal === 1 ? t('barrier_enh') : (enhVal === 0 ? t('barrier_leg') : t('barrier_auto'));
+    document.getElementById('detectedProxyChip').textContent = `Proxy: ${s.proxyDll || '-'}`;
+
+    const depStatus = s.deployment?.status || (s.deployed ? 'deployed_latest' : 'not_deployed');
+    const meta = getDeployStatusMeta(depStatus);
+    depChip.textContent = meta.text;
+    depChip.className = meta.cls;
+
+    const exes = s.executables || [];
+    exes.forEach((ex) => exeSel.add(new Option(ex, ex)));
+    if (STATE.targetExe && !exes.includes(STATE.targetExe)) {
+      exeSel.add(new Option(STATE.targetExe, STATE.targetExe));
+    }
+    if (!STATE.targetExe || !exes.includes(STATE.targetExe)) {
+      STATE.targetExe = s.defaultTargetExe || exes[0] || '';
+    }
+    if (STATE.targetExe) exeSel.value = STATE.targetExe;
+  } else {
+    document.getElementById('detectedBarrierChip').textContent = 'Barriers: -';
+    document.getElementById('detectedProxyChip').textContent = 'Proxy: -';
+    depChip.textContent = t('state_not_deployed');
+    depChip.className = 'chip';
+  }
+
+  renderDeployChecks(s);
+  renderDllChecklist();
+  updateTargetSummary();
+}
+
+function renderDeployedGames() {
+  const listEl = document.getElementById('deployedGamesList');
+  const countChip = document.getElementById('deployedGamesCountChip');
+  if (!listEl || !countChip) return;
+
+  const games = STATE.deployedGames || [];
+  countChip.textContent = String(games.length);
+
+  if (games.length === 0) {
+    listEl.innerHTML = `<div class="deployed-games-empty">${escapeHtml(t('deployed_games_empty'))}</div>`;
+    return;
+  }
+
+  listEl.innerHTML = games.map((g, idx) => {
+    const meta = getDeployStatusMeta(g.status || 'deployed_latest');
+    const name = escapeHtml(g.displayName || g.targetExe || g.gameDir || '-');
+    const exe = escapeHtml(g.targetExe || '-');
+    const proxy = escapeHtml(g.proxyDll || '-');
+    const dir = escapeHtml(g.gameDir || '');
+    return `
+      <div class="deployed-game-item">
+        <div class="deployed-game-info">
+          <div class="deployed-game-head">
+            <span class="deployed-game-name">${name}</span>
+            <span class="chip">${exe}</span>
+            <span class="chip cyan">${proxy}</span>
+            <span class="${meta.cls}">${escapeHtml(meta.text)}</span>
+          </div>
+          <div class="deployed-game-dir" title="${dir}">${dir}</div>
+        </div>
+        <div class="deployed-game-actions">
+          <button type="button" class="btn btn-sm btn-cyan" onclick="selectDeployedGame(${idx})">${escapeHtml(t('btn_load_game'))}</button>
+          <button type="button" class="btn btn-sm btn-danger" onclick="uninstallDeployedGame(${idx})">${escapeHtml(t('btn_uninstall_short'))}</button>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+async function refreshDeployedGames(silent = false) {
+  try {
+    const res = await rpc('scanDeployedGames', {});
+    STATE.deployedGames = Array.isArray(res) ? res : (res?.games || []);
+    renderDeployedGames();
+    if (!silent) {
+      showToastKey('toast_scanned_deployed', String(STATE.deployedGames.length), 'ok');
+    }
+  } catch (e) {
+    if (!silent) showToast(e.message, 'err');
+  }
+}
+
+async function selectDeployedGame(idxOrDir) {
+  const gameDir = (typeof idxOrDir === 'number')
+    ? (STATE.deployedGames[idxOrDir]?.gameDir || '')
+    : String(idxOrDir || '');
+  if (!gameDir) return;
+  document.getElementById('gameDirInput').value = gameDir;
+  await rescanGameDir(false);
+  const container = document.querySelector('.pages-container');
+  if (container) container.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function uninstallDeployedGame(idxOrDir) {
+  const gameDir = (typeof idxOrDir === 'number')
+    ? (STATE.deployedGames[idxOrDir]?.gameDir || '')
+    : String(idxOrDir || '');
+  if (!gameDir) return;
+  try {
+    await rpc('uninstallBridge', { gameDir });
+    showToastKey('toast_uninstalled', '', 'ok');
+    await refreshDeployedGames(true);
+    const curInput = document.getElementById('gameDirInput').value.trim().toLowerCase();
+    if (curInput && curInput === gameDir.trim().toLowerCase()) {
+      await rescanGameDir(true);
+    }
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+function onTargetExeChange() {
+  STATE.targetExe = document.getElementById('targetExeSelect').value;
+  updateTargetSummary();
+}
+
+async function browseTargetExe() {
+  try {
+    const res = await rpc('browseFile', { title: t('btn_pick_exe'), filter: 'exe' });
+    if (!res.cancelled && res.path) {
+      const base = res.path.split(/[\\/]/).pop();
+      STATE.targetExe = base;
+      const sel = document.getElementById('targetExeSelect');
+      if (![...sel.options].some((o) => o.value === base)) sel.add(new Option(base, base));
+      sel.value = base;
+      if (!document.getElementById('gameDirInput').value.trim()) {
+        const idx = Math.max(res.path.lastIndexOf('\\'), res.path.lastIndexOf('/'));
+        if (idx > 0) document.getElementById('gameDirInput').value = res.path.slice(0, idx);
+      }
+      updateTargetSummary();
+    }
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+async function browseDll(kind) {
+  try {
+    const title = kind === 'dlssnr' ? 'nvngx_dlssnr.dll' : 'nvngx_dlssg.dll';
+    const res = await rpc('browseFile', { title, filter: 'dll' });
+    if (!res.cancelled && res.path) {
+      if (kind === 'dlssnr') {
+        STATE.snippetPath = res.path;
+        STATE.snippetInfo = { path: res.path, exists: true, version: res.fileVersion || '', tooOld: false };
+        if (res.siblingDlssg?.exists && !res.siblingDlssg.tooOld && (!STATE.dlssgPath || STATE.dlssgInfo?.tooOld)) {
+          STATE.dlssgPath = res.siblingDlssg.path;
+          STATE.dlssgInfo = res.siblingDlssg;
+          const sibVer = res.siblingDlssg.version ? ` (v${res.siblingDlssg.version})` : '';
+          showToastKey('toast_auto_sibling_dlssg', sibVer, 'ok');
+        }
+      } else {
+        STATE.dlssgPath = res.path;
+        STATE.dlssgInfo = {
+          path: res.path,
+          exists: true,
+          version: res.fileVersion || '',
+          tooOld: !!res.versionTooOld,
+          minRecommended: res.minRecommended || '310.9.0.0'
+        };
+        if (res.versionTooOld) {
+          showToast(t('warn_dlssg_too_old').replace('{ver}', res.fileVersion || 'unknown'), 'warn');
+        }
+      }
+      renderDllChecklist();
+    }
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+function renderDllChecklist() {
+  const hasNr = !!STATE.snippetPath;
+  const hasFg = !!STATE.dlssgPath;
+  const nrIcon = document.getElementById('dlssnrIcon');
+  const fgIcon = document.getElementById('dlssgIcon');
+  const nrVerChip = document.getElementById('dlssnrVerChip');
+  const fgVerChip = document.getElementById('dlssgVerChip');
+  const warnBanner = document.getElementById('dlssgVerWarnBanner');
+  const warnText = document.getElementById('dlssgVerWarnText');
+
+  nrIcon.textContent = hasNr ? '✔' : '✖';
+  nrIcon.className = hasNr ? 'icon-ok' : 'icon-miss';
+
+  const nrVer = STATE.snippetInfo?.version || '';
+  if (hasNr && nrVer) {
+    nrVerChip.textContent = `v${nrVer}`;
+    nrVerChip.className = 'chip cyan';
+  } else {
+    nrVerChip.textContent = '';
+    nrVerChip.className = 'chip cyan hidden';
+  }
+
+  const fgVer = STATE.dlssgInfo?.version || '';
+  const fgTooOld = !!(hasFg && fgVer && STATE.dlssgInfo?.tooOld);
+  if (fgTooOld) {
+    fgIcon.textContent = '⚠';
+    fgIcon.className = 'icon-warn';
+    fgVerChip.textContent = `v${fgVer} · ${t('tag_ver_too_old')}`;
+    fgVerChip.className = 'chip amber';
+    warnText.textContent = t('warn_dlssg_too_old').replace('{ver}', fgVer);
+    warnBanner.classList.remove('hidden');
+  } else if (hasFg) {
+    fgIcon.textContent = '✔';
+    fgIcon.className = 'icon-ok';
+    if (fgVer) {
+      fgVerChip.textContent = `v${fgVer}`;
+      fgVerChip.className = 'chip green';
+    } else {
+      fgVerChip.textContent = '';
+      fgVerChip.className = 'chip hidden';
+    }
+    warnBanner.classList.add('hidden');
+  } else {
+    fgIcon.textContent = '✖';
+    fgIcon.className = 'icon-miss';
+    fgVerChip.textContent = '';
+    fgVerChip.className = 'chip hidden';
+    warnBanner.classList.add('hidden');
+  }
+
+  const nrPathEl = document.getElementById('dlssnrPathText');
+  const fgPathEl = document.getElementById('dlssgPathText');
+  nrPathEl.textContent = STATE.snippetPath || t('dll_found_none');
+  nrPathEl.title = STATE.snippetPath || '';
+  fgPathEl.textContent = STATE.dlssgPath || t('dll_found_none');
+  fgPathEl.title = STATE.dlssgPath || '';
+}
+
+function updateTargetSummary() {
+  const proxy = STATE.scan?.proxyDll || 'auto';
+  const exe = STATE.targetExe || '-';
+  document.getElementById('deployTargetSummary').textContent = `${proxy} · ${exe}`;
+}
+
+function readConfigField(cfg, camel, pascal, fallback) {
+  if (!cfg) return fallback;
+  if (cfg[camel] !== undefined) return cfg[camel];
+  if (cfg[pascal] !== undefined) return cfg[pascal];
+  return fallback;
+}
+
+function applyConfigToUi(cfg) {
+  const prevSuppress = STATE.suppressLiveApply;
+  STATE.suppressLiveApply = true;
+  try {
+    setModelPreset(Number(readConfigField(cfg, 'preset', 'Preset', 1)));
+    document.getElementById('rngIntensity').value = readConfigField(cfg, 'intensity', 'Intensity', 1.20);
+    document.getElementById('rngTone').value = readConfigField(cfg, 'toneStrength', 'ToneStrength', 0.60);
+    document.getElementById('rngStructure').value = readConfigField(cfg, 'structureStrength', 'StructureStrength', 1.00);
+    document.getElementById('rngSkin').value = readConfigField(cfg, 'skinStrength', 'SkinStrength', 1.00);
+    document.getElementById('rngStyle').value = readConfigField(cfg, 'style', 'Style', 0.00);
+    syncSlider('Intensity', 2);
+    syncSlider('Tone', 2);
+    syncSlider('Structure', 2);
+    syncSlider('Skin', 2);
+    syncSlider('Style', 2);
+
+    document.getElementById('chkAutoMask').checked = !!Number(readConfigField(cfg, 'useAutoMask', 'UseAutoMask', 1));
+    setNrPasses(Number(readConfigField(cfg, 'nrPasses', 'NRPasses', 1)));
+    setNrPass2Preset(Number(readConfigField(cfg, 'nrPass2Preset', 'NRPass2Preset', 2)));
+    document.getElementById('rngPass2Intensity').value = readConfigField(cfg, 'nrPass2Intensity', 'NRPass2Intensity', 0.50);
+    syncSlider('Pass2Intensity', 2);
+    setFgMulti(Number(readConfigField(cfg, 'fgMulti', 'FGMulti', 2)));
+    setLowLatencyMode(Number(readConfigField(cfg, 'lowLatencyMode', 'LowLatencyMode', 1)));
+    document.getElementById('numRefreshLimit').value = readConfigField(cfg, 'refreshLimitHz', 'RefreshLimitHz', 140);
+    document.getElementById('chkVsync').checked = !!Number(readConfigField(cfg, 'vsync', 'Vsync', 0));
+    document.getElementById('chkPacing').checked = !!Number(readConfigField(cfg, 'producerPacing', 'ProducerPacing', 1));
+    document.getElementById('chkAutoArm').checked = !!Number(readConfigField(cfg, 'autoArm', 'AutoArm', 1));
+    document.getElementById('chkPauseUnfocused').checked = !!Number(readConfigField(cfg, 'pauseWhenUnfocused', 'PauseWhenUnfocused', 1));
+    document.getElementById('selEnhancedBarriers').value = String(readConfigField(cfg, 'enhancedBarriers', 'EnhancedBarriers', -1));
+    document.getElementById('chkDepthInv').checked = !!Number(readConfigField(cfg, 'depthInverted', 'DepthInverted', 1));
+    document.getElementById('chkFgInvertMv').checked = !!Number(readConfigField(cfg, 'fgInvertMv', 'FGInvertMV', 0));
+    document.getElementById('numFgFov').value = readConfigField(cfg, 'fgFovDeg', 'FGFovDeg', 90);
+  } finally {
+    STATE.suppressLiveApply = prevSuppress;
+  }
+}
+
+function collectConfig() {
+  const rawRefresh = parseFloat(document.getElementById('numRefreshLimit').value);
+  return {
+    preset: STATE.modelPreset,
+    intensity: parseFloat(document.getElementById('rngIntensity').value),
+    toneStrength: parseFloat(document.getElementById('rngTone').value),
+    structureStrength: parseFloat(document.getElementById('rngStructure').value),
+    skinStrength: parseFloat(document.getElementById('rngSkin').value),
+    style: parseFloat(document.getElementById('rngStyle').value),
+    useAutoMask: document.getElementById('chkAutoMask').checked,
+    nrPasses: STATE.nrPasses,
+    nrPass2Preset: STATE.nrPass2Preset,
+    nrPass2Intensity: parseFloat(document.getElementById('rngPass2Intensity').value),
+    depthInverted: document.getElementById('chkDepthInv').checked,
+    fgMulti: STATE.fgMulti,
+    lowLatencyMode: STATE.lowLatencyMode,
+    fgInvertMv: document.getElementById('chkFgInvertMv').checked,
+    fgFovDeg: parseFloat(document.getElementById('numFgFov').value) || 90,
+    refreshLimitHz: (Number.isFinite(rawRefresh) && rawRefresh >= 0) ? rawRefresh : 140,
+    autoArm: document.getElementById('chkAutoArm').checked,
+    vsync: document.getElementById('chkVsync').checked,
+    producerPacing: document.getElementById('chkPacing').checked,
+    pauseWhenUnfocused: document.getElementById('chkPauseUnfocused').checked,
+    enhancedBarriers: parseInt(document.getElementById('selEnhancedBarriers').value, 10),
+    targetExe: STATE.targetExe,
+    snippetPath: STATE.snippetPath,
+    dlssgPath: STATE.dlssgPath
+  };
+}
+
+function syncSlider(name, decimals) {
+  const val = parseFloat(document.getElementById('rng' + name).value);
+  document.getElementById('val' + name).textContent = val.toFixed(decimals);
+}
+
+function onSliderInput(name) {
+  syncSlider(name, 2);
+  scheduleLiveApply(80);
+}
+
+function onSliderChange(name) {
+  syncSlider(name, 2);
+  scheduleLiveApply(0);
+}
+
+function stepSlider(name, delta) {
+  const el = document.getElementById('rng' + name);
+  const min = parseFloat(el.min);
+  const max = parseFloat(el.max);
+  const cur = parseFloat(el.value);
+  const next = Math.max(min, Math.min(max, Math.round((cur + delta) * 100) / 100));
+  el.value = next.toFixed(2);
+  syncSlider(name, 2);
+  scheduleLiveApply(0);
+}
+
+function resetSlider(name) {
+  const def = SLIDER_DEFAULTS[name];
+  if (def === undefined) return;
+  const el = document.getElementById('rng' + name);
+  el.value = def.toFixed(2);
+  syncSlider(name, 2);
+  scheduleLiveApply(0);
+}
+
+function onNumericTuningChange(el) {
+  const v = parseFloat(el.value);
+  if (!Number.isFinite(v)) return;
+  if (el.id === 'numRefreshLimit') {
+    if (!(v === 0 || (v >= 30 && v <= 480))) return;
+  } else {
+    const min = parseFloat(el.min);
+    const max = parseFloat(el.max);
+    if (v < min || v > max) return;
+  }
+  scheduleLiveApply(250);
+}
+
+function setModelPreset(p) {
+  STATE.modelPreset = (p === 2) ? 2 : 1;
+  document.getElementById('presetFullBtn').classList.toggle('active-green', STATE.modelPreset === 1);
+  document.getElementById('presetLightBtn').classList.toggle('active-green', STATE.modelPreset === 2);
+  scheduleLiveApply(0);
+}
+
+function setNrPasses(n) {
+  STATE.nrPasses = (Number(n) === 2) ? 2 : 1;
+  document.querySelectorAll('#nrPassesSegGroup .seg-btn').forEach((b) => {
+    b.classList.toggle('active', parseInt(b.dataset.nrp, 10) === STATE.nrPasses);
+  });
+  const box = document.getElementById('nrPass2Box');
+  if (box) box.classList.toggle('hidden', STATE.nrPasses !== 2);
+  scheduleLiveApply(0);
+}
+
+function setNrPass2Preset(p) {
+  STATE.nrPass2Preset = (Number(p) === 1) ? 1 : 2;
+  document.getElementById('p2PresetFullBtn').classList.toggle('active-green', STATE.nrPass2Preset === 1);
+  document.getElementById('p2PresetLightBtn').classList.toggle('active-green', STATE.nrPass2Preset === 2);
+  scheduleLiveApply(0);
+}
+
+function setFgMulti(fg) {
+  STATE.fgMulti = Math.max(1, Math.min(4, fg));
+  document.querySelectorAll('#fgSegGroup .seg-btn').forEach((b) => {
+    b.classList.toggle('active', parseInt(b.dataset.fg, 10) === STATE.fgMulti);
+  });
+  scheduleLiveApply(0);
+}
+
+function setLowLatencyMode(llm) {
+  const val = Number.isFinite(llm) ? Math.max(0, Math.min(2, Math.round(llm))) : 1;
+  STATE.lowLatencyMode = val;
+  document.querySelectorAll('#lowLatSegGroup .seg-btn').forEach((b) => {
+    b.classList.toggle('active', parseInt(b.dataset.llm, 10) === STATE.lowLatencyMode);
+  });
+  scheduleLiveApply(0);
+}
+
+function applyDisplayHzMinus4() {
+  const rec = STATE.sysInfo?.display?.recommendedLimitHz || Math.max(60, (STATE.sysInfo?.display?.refreshHz || 144) - 4);
+  document.getElementById('numRefreshLimit').value = rec;
+  scheduleLiveApply(0);
+}
+
+function applyUnlimitedRefreshLimit() {
+  document.getElementById('numRefreshLimit').value = 0;
+  scheduleLiveApply(0);
+}
+
+function setLiveSyncStatus(kind, seq = 0, msg = '') {
+  STATE.liveSyncState = { kind, seq, msg };
+  renderLiveSyncStatus();
+}
+
+function renderLiveSyncStatus() {
+  const dot = document.getElementById('liveSyncDot');
+  const txt = document.getElementById('liveSyncStatusText');
+  if (!dot || !txt) return;
+  const st = STATE.liveSyncState || { kind: 'ready', seq: 0, msg: '' };
+  const autoOn = !!document.getElementById('chkLiveAutoApply')?.checked;
+
+  if (!autoOn && st.kind === 'ready') {
+    dot.className = 'live-sync-dot paused';
+    txt.textContent = t('live_sync_paused');
+    return;
+  }
+  if (st.kind === 'paused') {
+    dot.className = 'live-sync-dot paused';
+    txt.textContent = t('live_sync_paused');
+  } else if (st.kind === 'syncing') {
+    dot.className = 'live-sync-dot syncing';
+    txt.textContent = t('live_sync_ing');
+  } else if (st.kind === 'live') {
+    dot.className = 'live-sync-dot';
+    txt.textContent = `${t('live_sync_live_prefix')}${st.seq})`;
+  } else if (st.kind === 'ini') {
+    dot.className = 'live-sync-dot';
+    txt.textContent = t('live_sync_ini');
+  } else if (st.kind === 'nodir') {
+    dot.className = 'live-sync-dot warn';
+    txt.textContent = t('live_sync_nodir');
+  } else if (st.kind === 'err') {
+    dot.className = 'live-sync-dot warn';
+    txt.textContent = `${t('live_sync_err')}${st.msg || ''}`;
+  } else {
+    dot.className = autoOn ? 'live-sync-dot' : 'live-sync-dot paused';
+    txt.textContent = autoOn ? t('live_sync_ready') : t('live_sync_paused');
+  }
+}
+
+function onLiveAutoApplyToggle() {
+  const on = !!document.getElementById('chkLiveAutoApply')?.checked;
+  if (!on) {
+    if (liveApplyTimer) {
+      clearTimeout(liveApplyTimer);
+      liveApplyTimer = null;
+    }
+    pendingLiveApply = false;
+    setLiveSyncStatus('paused');
+  } else {
+    setLiveSyncStatus('ready');
+    scheduleLiveApply(0);
+  }
+}
+
+function scheduleLiveApply(delayMs = 80) {
+  if (STATE.suppressLiveApply) return;
+  const chk = document.getElementById('chkLiveAutoApply');
+  if (!chk || !chk.checked) return;
+
+  if (liveApplyTimer) {
+    clearTimeout(liveApplyTimer);
+    liveApplyTimer = null;
+  }
+  if (delayMs <= 0) {
+    flushLiveApply();
+  } else {
+    liveApplyTimer = setTimeout(() => {
+      liveApplyTimer = null;
+      flushLiveApply();
+    }, delayMs);
+  }
+}
+
+async function flushLiveApply() {
+  if (STATE.suppressLiveApply) return;
+  const chk = document.getElementById('chkLiveAutoApply');
+  if (!chk || !chk.checked) return;
+
+  if (liveApplyInFlight) {
+    pendingLiveApply = true;
+    return;
+  }
+
+  const gameDir = resolveEffectiveGameDir();
+  const bridgeConnected = !!STATE.telemetry?.bridge?.connected;
+  if (!gameDir && !bridgeConnected) {
+    setLiveSyncStatus('nodir');
+    return;
+  }
+
+  liveApplyInFlight = true;
+  pendingLiveApply = false;
+  setLiveSyncStatus('syncing');
+
+  try {
+    const res = await rpc('saveAndReloadConfig', {
+      gameDir,
+      config: collectConfig(),
+      targetExe: STATE.targetExe,
+      liveTune: true
+    });
+    if (res?.hotReloaded || res?.liveReloaded) {
+      const seq = res.reloadSeq ?? (++STATE.mockReloadSeq);
+      setLiveSyncStatus('live', seq);
+    } else {
+      setLiveSyncStatus('ini');
+    }
+  } catch (e) {
+    setLiveSyncStatus('err', 0, e.message);
+  } finally {
+    liveApplyInFlight = false;
+    if (pendingLiveApply) {
+      pendingLiveApply = false;
+      flushLiveApply();
+    }
+  }
+}
+
+function resetTuningDefaultsAction() {
+  const recHz = STATE.sysInfo?.display?.recommendedLimitHz || Math.max(60, (STATE.sysInfo?.display?.refreshHz || 144) - 4);
+  const prevSuppress = STATE.suppressLiveApply;
+  STATE.suppressLiveApply = true;
+  try {
+    for (const [name, def] of Object.entries(SLIDER_DEFAULTS)) {
+      document.getElementById('rng' + name).value = def.toFixed(2);
+      syncSlider(name, 2);
+    }
+    document.getElementById('chkAutoMask').checked = true;
+    setNrPasses(1);
+    setNrPass2Preset(2);
+    setFgMulti(2);
+    setLowLatencyMode(1);
+    document.getElementById('chkVsync').checked = false;
+    document.getElementById('chkPacing').checked = true;
+    document.getElementById('chkAutoArm').checked = true;
+    document.getElementById('chkPauseUnfocused').checked = true;
+    document.getElementById('chkDepthInv').checked = true;
+    document.getElementById('chkFgInvertMv').checked = false;
+    document.getElementById('numFgFov').value = 90;
+    document.getElementById('numRefreshLimit').value = recHz;
+  } finally {
+    STATE.suppressLiveApply = prevSuppress;
+  }
+  showToastKey('toast_defaults_restored', '', 'ok');
+  if (document.getElementById('chkLiveAutoApply')?.checked) {
+    scheduleLiveApply(0);
+  }
+}
+
+function toggleAdvancedCompat() {
+  STATE.advOpen = !STATE.advOpen;
+  document.getElementById('advCompatBody').classList.toggle('hidden', !STATE.advOpen);
+  document.getElementById('advArrow').textContent = STATE.advOpen ? '▲' : '▼';
+}
+
+function resolveEffectiveGameDir() {
+  let gameDir = document.getElementById('gameDirInput').value.trim();
+  if (!gameDir && STATE.telemetry?.bridge?.xprocDir) {
+    gameDir = STATE.telemetry.bridge.xprocDir.replace(/[\\/]xproc[\\/]?$/i, '');
+  }
+  return gameDir;
+}
+
+async function deployBridgeAction() {
+  const gameDir = document.getElementById('gameDirInput').value.trim();
+  if (!gameDir) return showToastKey('toast_need_dir', '', 'warn');
+  if (!STATE.snippetPath) return showToastKey('toast_need_dlssnr', '', 'warn');
+
+  const mode = STATE.scan?.type || 'custom';
+  try {
+    await rpc('deployBridge', {
+      gameDir,
+      mode,
+      targetExe: STATE.targetExe,
+      gameGpuIndex: STATE.gameGpuIndex,
+      workerGpuIndex: STATE.workerGpuIndex,
+      config: collectConfig()
+    });
+    showToastKey('toast_deployed', '', 'ok');
+    await rescanGameDir(true);
+    await refreshDeployedGames(true);
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+async function launchGameAction() {
+  const gameDir = document.getElementById('gameDirInput').value.trim();
+  if (!gameDir) return showToastKey('toast_need_dir', '', 'warn');
+  const mode = STATE.scan?.type || 'custom';
+  try {
+    await rpc('launchGame', { gameDir, mode, targetExe: STATE.targetExe });
+    showToastKey('toast_launched', '', 'ok');
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+async function uninstallBridgeAction() {
+  const gameDir = document.getElementById('gameDirInput').value.trim();
+  if (!gameDir) return showToastKey('toast_need_dir', '', 'warn');
+  try {
+    await rpc('uninstallBridge', { gameDir });
+    showToastKey('toast_uninstalled', '', 'ok');
+    await rescanGameDir(true);
+    await refreshDeployedGames(true);
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+async function saveAndReloadAction() {
+  const gameDir = resolveEffectiveGameDir();
+  const bridgeConnected = !!STATE.telemetry?.bridge?.connected;
+  if (!gameDir && !bridgeConnected) return showToastKey('toast_need_dir', '', 'warn');
+  setLiveSyncStatus('syncing');
+  try {
+    const res = await rpc('saveAndReloadConfig', {
+      gameDir,
+      config: collectConfig(),
+      targetExe: STATE.targetExe,
+      workerGpuIndex: STATE.workerGpuIndex
+    });
+    const isLive = !!(res?.hotReloaded || res?.liveReloaded);
+    if (isLive) {
+      const seq = res.reloadSeq ?? (++STATE.mockReloadSeq);
+      setLiveSyncStatus('live', seq);
+    } else {
+      setLiveSyncStatus('ini');
+    }
+    showToastKey(isLive ? 'toast_saved_live' : 'toast_saved_ini', '', 'ok');
+  } catch (e) {
+    setLiveSyncStatus('err', 0, e.message);
+    showToast(e.message, 'err');
+  }
+}
+
+async function exportDiagnosticsAction() {
+  const gameDir = resolveEffectiveGameDir();
+  try {
+    const res = await rpc('exportDiagnostics', { gameDir });
+    showToastKey('toast_exported', res?.zipPath || 'Desktop', 'ok');
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+function renderRtssInfo(rtss) {
+  if (!rtss) return;
+  const chip = document.getElementById('rtssStatusChip');
+  if (!rtss.installed) {
+    chip.textContent = t('rtss_not_found');
+    chip.className = 'chip amber';
+  } else if (rtss.presetInstalled) {
+    chip.textContent = t('rtss_installed');
+    chip.className = 'chip green';
+  } else {
+    chip.textContent = t('rtss_ready');
+    chip.className = 'chip cyan';
+  }
+  document.getElementById('rtssDirText').textContent = `Overlays: ${rtss.overlaysDir || '-'}`;
+  document.getElementById('btnInstallRtss').disabled = !rtss.installed;
+  document.getElementById('btnRestoreRtss').disabled = !rtss.installed || (!rtss.hasBackup && !rtss.presetInstalled);
+}
+
+async function installRtssAction() {
+  try {
+    await rpc('installRtssPreset', {});
+    if (hasWebView) {
+      STATE.sysInfo = await rpc('getSystemInfo', {});
+    }
+    renderRtssInfo(STATE.sysInfo?.rtss);
+    showToastKey('toast_rtss_ok', '', 'ok');
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+async function restoreRtssAction() {
+  try {
+    await rpc('restoreRtssPreset', {});
+    if (hasWebView) {
+      STATE.sysInfo = await rpc('getSystemInfo', {});
+    }
+    renderRtssInfo(STATE.sysInfo?.rtss);
+    showToastKey('toast_rtss_restored', '', 'ok');
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+function applyTelemetry(data) {
+  if (!data) return;
+  STATE.telemetry = data;
+  const b = data.bridge || {};
+  const active = !!(b.connected && b.bridgeActive);
+
+  const pill = document.getElementById('bridgeStatusPill');
+  pill.classList.toggle('active', active);
+  document.getElementById('bridgeStatusText').textContent = active ? t('status_active') : t('status_standby');
+
+  const exeChip = document.getElementById('activeExeChip');
+  exeChip.textContent = b.connected ? (b.activeExe || 'CONNECTED') : 'IDLE';
+  exeChip.className = b.connected ? 'chip green' : 'chip';
+
+  // KPIs
+  document.getElementById('kpiBaseFps').textContent = b.connected ? Number(b.baseFps || 0).toFixed(1) : '--';
+  document.getElementById('kpiOutFps').textContent = b.connected ? Number(b.presentFps || 0).toFixed(1) : '--';
+  document.getElementById('kpiResBadge').textContent = b.connected && b.gameWidth ? `${b.gameWidth}×${b.gameHeight}` : '-';
+  document.getElementById('kpiMvRes').textContent = b.connected && b.mvWidth ? `DLSS Render: ${b.mvWidth}×${b.mvHeight}` : 'DLSS Render: --';
+  document.getElementById('kpiFgBadge').textContent = b.connected ? `FG ${b.fgMultiLive || 1}x` : 'FG --';
+  const presetTxt = b.presetLive === 2 ? 'Light-FP8' : 'Full-FP8';
+  document.getElementById('kpiHdrInfo').textContent = b.connected ? `${b.isHdr ? 'HDR10/scRGB' : 'SDR'} · ${presetTxt}` : 'Color: -- · Preset: --';
+
+  document.getElementById('kpiBridgeLat').textContent = b.connected ? `+${Number(b.bridgeLatMs || 0).toFixed(1)}ms` : '--';
+  document.getElementById('kpiGpuLatChip').textContent = b.connected ? `GPU ${Number(b.gpuLatMs || 0).toFixed(1)}ms` : 'GPU --ms';
+  document.getElementById('kpiFrameCounts').textContent = `Present: ${b.presentCount || 0} · Skipped: ${b.skippedTotal || 0}`;
+
+  const dPct = Math.round(b.depthPct || 0);
+  const mPct = Math.round(b.mvecPct || 0);
+  const jPct = Math.round(b.jitPct || 0);
+  const avgPct = b.connected ? Math.round((dPct + mPct + jPct) / 3) : 0;
+  document.getElementById('kpiHealthPct').textContent = b.connected ? `${avgPct}%` : '--%';
+  document.getElementById('kpiHealthDetail').textContent = b.connected ? `Depth ${dPct}% · MV ${mPct}% · Jit ${jPct}%` : 'Depth --% · MV --% · Jit --%';
+  const viewNames = [t('view_dlss5'), t('view_split'), t('view_input')];
+  document.getElementById('kpiViewBadge').textContent = b.connected ? (viewNames[b.viewModeLive] || viewNames[0]) : '--';
+
+  // Dual GPU NVML panels (match selected Game/Worker GPU if available)
+  const gpus = data.gpus || [];
+  const leftGpu = gpus.find((x) => x.index === STATE.gameGpuIndex) || gpus[0] || null;
+  const rightGpu = gpus.find((x) => x.index === STATE.workerGpuIndex && x !== leftGpu)
+    || gpus.find((x) => x !== leftGpu) || gpus[1] || null;
+  [leftGpu, rightGpu].forEach((g, slot) => {
+    if (!g) {
+      document.getElementById(`hw${slot}Name`).textContent = `GPU ${slot} (N/A)`;
+      document.getElementById(`hw${slot}Power`).textContent = '-- W';
+      document.getElementById(`hw${slot}Util`).textContent = '-- %';
+      document.getElementById(`hw${slot}Temp`).textContent = '-- °C';
+      document.getElementById(`hw${slot}VramText`).textContent = '-- / -- GB';
+      document.getElementById(`hw${slot}VramBar`).style.width = '0%';
+      return;
+    }
+    document.getElementById(`hw${slot}Name`).textContent = `#${g.index} ${g.name}`;
+    document.getElementById(`hw${slot}Power`).textContent = `${Math.round(g.powerW || 0)} W`;
+    document.getElementById(`hw${slot}Util`).textContent = `${Math.round(g.gpuUtilPct || 0)} %`;
+    document.getElementById(`hw${slot}Temp`).textContent = `${Math.round(g.tempC || 0)} °C`;
+    const usedGb = (g.vramUsedMiB || 0) / 1024;
+    const totGb = Math.max(0.1, (g.vramTotalMiB || 0) / 1024);
+    const pct = Math.min(100, Math.round((usedGb / totGb) * 100));
+    document.getElementById(`hw${slot}VramText`).textContent = `${usedGb.toFixed(1)} / ${totGb.toFixed(1)} GB`;
+    document.getElementById(`hw${slot}VramBar`).style.width = `${pct}%`;
+
+    const isWorker = (g.index === STATE.workerGpuIndex) || (slot === 1 && STATE.gameGpuIndex !== STATE.workerGpuIndex);
+    const roleEl = document.getElementById(`hw${slot}RoleTag`);
+    roleEl.textContent = isWorker ? 'DLSS 5 + MFG GPU' : 'Game GPU';
+    roleEl.className = isWorker ? 'chip green' : 'chip cyan';
+  });
+}
+
+async function bootstrap() {
+  initTooltips();
+  STATE.suppressLiveApply = true;
+  try {
+    let savedLang = null;
+    try { savedLang = localStorage.getItem('dgn_lang'); } catch (_) {}
+    const initialLang = savedLang || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en');
+    if (!hasWebView) {
+      document.getElementById('mockBadge').style.display = 'inline-flex';
+    }
+    setLang(initialLang);
+
+    try {
+      STATE.sysInfo = await rpc('getSystemInfo', {});
+      renderSystemInfo();
+      applyDisplayHzMinus4();
+      const tele = await rpc('getLiveTelemetry', {});
+      applyTelemetry(tele);
+      showToastKey('toast_ready', '', 'ok');
+      refreshDeployedGames(true);
+    } catch (e) {
+      showToast(e.message, 'err');
+    }
+  } finally {
+    STATE.suppressLiveApply = false;
+  }
+
+  setInterval(async () => {
+    try {
+      const tele = await rpc('getLiveTelemetry', {});
+      applyTelemetry(tele);
+    } catch (_) {}
+  }, 1000);
+}
+
+bootstrap();
+</script>
+</body>
+</html>

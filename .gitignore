@@ -1,0 +1,12 @@
+obj/
+dist/
+*.log
+*.bak
+*.orig_bak
+HANDOFF_SPEC.md
+ROADMAP.md
+STUTTER_LATENCY_FIX_PLAN.md
+nvml_test.txt
+ngx_test.txt
+*.tmp
+.vs/
