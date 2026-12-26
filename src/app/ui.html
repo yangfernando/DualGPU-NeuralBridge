@@ -1395,7 +1395,7 @@
       </div>
       <div>
         <div class="brand-title">NeuralBridge</div>
-        <div class="brand-sub" id="sidebarVersion">v0.4.26 · DUAL-GPU</div>
+        <div class="brand-sub" id="sidebarVersion">v0.4.27 · DUAL-GPU</div>
       </div>
     </div>
 
@@ -1932,7 +1932,7 @@
             </div>
             <div class="about-box" style="display:flex;justify-content:space-between;align-items:center;">
               <span data-i18n="about_ver_label">控制端版本</span>
-              <span class="chip" id="aboutVersionVal">v0.4.26</span>
+              <span class="chip" id="aboutVersionVal">v0.4.27</span>
             </div>
           </div>
         </div>
@@ -2373,7 +2373,7 @@ function mockRpc(method, params) {
           display: { width: 3840, height: 2160, refreshHz: 144, recommendedLimitHz: 140 },
           recommendedGameGpuIndex: 0,
           recommendedWorkerGpuIndex: 1,
-          appVersion: '0.4.26'
+          appVersion: '0.4.27'
         });
       } else if (method === 'scanGameDir') {
         const p = params.path || 'C:\\Games\\Sample D3D12 Game';
@@ -3605,8 +3605,8 @@ function renderSystemInfo() {
   if (!info) return;
   const gpus = info.gpus || [];
   document.getElementById('singleGpuBanner').classList.toggle('hidden', gpus.length >= 2);
-  document.getElementById('sidebarVersion').textContent = `v${info.appVersion || '0.4.26'} · DUAL-GPU`;
-  document.getElementById('aboutVersionVal').textContent = `v${info.appVersion || '0.4.26'}`;
+  document.getElementById('sidebarVersion').textContent = `v${info.appVersion || '0.4.27'} · DUAL-GPU`;
+  document.getElementById('aboutVersionVal').textContent = `v${info.appVersion || '0.4.27'}`;
 
   if (info.display) {
     document.getElementById('displaySummaryChip').textContent =
