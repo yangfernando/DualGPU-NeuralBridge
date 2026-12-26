@@ -1144,6 +1144,17 @@ static std::vector<GpuInfo> EnumerateGpus() {
     return gpus;
 }
 
+static std::vector<GpuInfo> g_cachedGpus;
+static bool g_cachedGpusValid = false;
+
+static const std::vector<GpuInfo>& GetCachedGpus(bool forceRefresh) {
+    if (forceRefresh || !g_cachedGpusValid) {
+        g_cachedGpus = EnumerateGpus();
+        g_cachedGpusValid = true;
+    }
+    return g_cachedGpus;
+}
+
 struct DisplayInfo {
     uint32_t width = 1920;
     uint32_t height = 1080;
@@ -1207,16 +1218,8 @@ static void RecommendGpus(const std::vector<GpuInfo>& gpus, uint32_t& recGame, u
 }
 
 // ============================================================================
-// RTSS Detection & Preset Paths
+// Registry Helper
 // ============================================================================
-struct RtssStatus {
-    bool         installed = false;
-    std::wstring installDir;
-    std::wstring overlaysDir;
-    bool         presetInstalled = false;
-    bool         hasBackup = false;
-};
-
 static std::wstring ReadRegString(HKEY root, const wchar_t* subkey, const wchar_t* valName) {
     UniqueRegKey rk;
     if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &rk.k) != ERROR_SUCCESS) return {};
@@ -1228,39 +1231,6 @@ static std::wstring ReadRegString(HKEY root, const wchar_t* subkey, const wchar_
     size_t len = wcsnlen(buf.c_str(), buf.size());
     buf.resize(len);
     return TrimTrailingSlashes(buf);
-}
-
-static RtssStatus DetectRtss() {
-    RtssStatus st;
-    std::vector<std::wstring> candidates;
-    auto pushCand = [&](const std::wstring& p) {
-        if (!p.empty()) candidates.push_back(TrimTrailingSlashes(p));
-    };
-
-    pushCand(ReadRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Unwinder\\RTSS", L"InstallPath"));
-    pushCand(ReadRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Unwinder\\RTSS", L"InstallDir"));
-    pushCand(ReadRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Unwinder\\RTSS", L"InstallPath"));
-    pushCand(ReadRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Unwinder\\RTSS", L"InstallDir"));
-    pushCand(L"C:\\Program Files (x86)\\RivaTuner Statistics Server");
-    pushCand(L"C:\\Program Files\\RivaTuner Statistics Server");
-
-    for (const auto& c : candidates) {
-        if (DirExistsW(c) && (FileExistsW(JoinPath(c, L"RTSS.exe")) || DirExistsW(JoinPath(c, L"Plugins")))) {
-            st.installed = true;
-            st.installDir = c;
-            break;
-        }
-    }
-
-    if (st.installed) {
-        st.overlaysDir = JoinPath(st.installDir, L"Plugins\\Client\\Overlays");
-        std::wstring ovl = JoinPath(st.overlaysDir, L"classic_dual_gpu.ovl");
-        std::wstring ovlBak = ovl + L".orig_bak";
-        std::wstring cfgBak = JoinPath(st.overlaysDir, L"OverlayEditor.cfg.orig_bak");
-        st.presetInstalled = FileExistsW(ovl);
-        st.hasBackup = FileExistsW(ovlBak) || FileExistsW(cfgBak);
-    }
-    return st;
 }
 
 // ============================================================================
@@ -1424,14 +1394,13 @@ static int ReadIniIntW(const std::wstring& iniPath, const wchar_t* key, int def)
 }
 
 // ============================================================================
-// RPC Implementations (12 Endpoints)
+// RPC Implementations
 // ============================================================================
 static JsonValue HandleGetSystemInfo() {
-    std::vector<GpuInfo> gpus = EnumerateGpus();
+    const std::vector<GpuInfo>& gpus = GetCachedGpus(true);
     DisplayInfo disp = QueryPrimaryDisplay();
     uint32_t recGame = 0, recWorker = 0;
     RecommendGpus(gpus, recGame, recWorker);
-    RtssStatus rtss = DetectRtss();
 
     JsonValue gpusArr = JsonValue::MakeArray();
     for (const auto& g : gpus) {
@@ -1464,19 +1433,12 @@ static JsonValue HandleGetSystemInfo() {
     dispObj.Set("refreshHz", JsonValue::MakeUInt(disp.refreshHz));
     dispObj.Set("recommendedLimitHz", JsonValue::MakeUInt(disp.recommendedLimitHz));
 
-    JsonValue rtssObj = JsonValue::MakeObject();
-    rtssObj.Set("installed", JsonValue::MakeBool(rtss.installed));
-    rtssObj.Set("overlaysDir", JsonValue::MakeWideString(rtss.overlaysDir));
-    rtssObj.Set("presetInstalled", JsonValue::MakeBool(rtss.presetInstalled));
-    rtssObj.Set("hasBackup", JsonValue::MakeBool(rtss.hasBackup));
-
     JsonValue res = JsonValue::MakeObject();
     res.Set("gpus", std::move(gpusArr));
     res.Set("display", std::move(dispObj));
     res.Set("recommendedGameGpuIndex", JsonValue::MakeUInt(recGame));
     res.Set("recommendedWorkerGpuIndex", JsonValue::MakeUInt(recWorker));
     res.Set("appVersion", JsonValue::MakeString(kAppVersion));
-    res.Set("rtss", std::move(rtssObj));
     return res;
 }
 
@@ -2351,9 +2313,44 @@ static bool WriteXProcIni(
 }
 
 static bool FilesAreByteEqual(const std::wstring& a, const std::wstring& b) {
-    std::string ba, bb;
-    if (!ReadAllBytes(a, ba) || !ReadAllBytes(b, bb)) return false;
-    return ba == bb;
+    UniqueHandle fa(CreateFileW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    UniqueHandle fb(CreateFileW(b.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (!fa.Valid() || !fb.Valid()) return false;
+
+    LARGE_INTEGER szA = {}, szB = {};
+    if (!GetFileSizeEx(fa.h, &szA) || !GetFileSizeEx(fb.h, &szB)) return false;
+    if (szA.QuadPart != szB.QuadPart || szA.QuadPart < 0) return false;
+    if (szA.QuadPart == 0) return true;
+
+    constexpr size_t kChunkBytes = 65536;
+    std::vector<uint8_t> bufA(kChunkBytes);
+    std::vector<uint8_t> bufB(kChunkBytes);
+
+    auto readExact = [](HANDLE h, uint8_t* dst, DWORD want, DWORD& got) -> bool {
+        got = 0;
+        while (got < want) {
+            DWORD rd = 0;
+            if (!ReadFile(h, dst + got, want - got, &rd, nullptr)) return false;
+            if (rd == 0) break;
+            got += rd;
+        }
+        return true;
+    };
+
+    uint64_t remaining = (uint64_t)szA.QuadPart;
+    while (remaining > 0) {
+        DWORD want = (DWORD)std::min<uint64_t>(remaining, kChunkBytes);
+        DWORD gotA = 0, gotB = 0;
+        if (!readExact(fa.h, bufA.data(), want, gotA) || !readExact(fb.h, bufB.data(), want, gotB)) {
+            return false;
+        }
+        if (gotA != want || gotB != want) return false;
+        if (memcmp(bufA.data(), bufB.data(), want) != 0) return false;
+        remaining -= want;
+    }
+    return true;
 }
 
 static void FindExactFilesBounded(
@@ -2547,11 +2544,17 @@ static DeploymentInspection InspectDgnbDeployment(
         }
     }
 
-    insp.streamlineDlssGUnshielded = (int)CollectStreamlineDlssGFiles(gameDir, L"sl.dlss_g.dll").size();
-    insp.streamlineDlssGShielded   = (int)CollectStreamlineDlssGFiles(gameDir, L"sl.dlss_g.dll.orig_bak").size();
-
     bool coreInstalled = insp.proxyIsDgnb && insp.workerPresent && insp.iniPresent;
     bool anyArtifact   = insp.proxyIsDgnb || insp.workerPresent || insp.manifestPresent || insp.iniPresent;
+    if (!anyArtifact) {
+        insp.status = "not_deployed";
+        insp.deployed = false;
+        insp.needsUpdate = false;
+        return insp;
+    }
+
+    insp.streamlineDlssGUnshielded = (int)CollectStreamlineDlssGFiles(gameDir, L"sl.dlss_g.dll").size();
+    insp.streamlineDlssGShielded   = (int)CollectStreamlineDlssGFiles(gameDir, L"sl.dlss_g.dll.orig_bak").size();
 
     if (coreInstalled && insp.gpuBindingPresent) {
         if (insp.proxyUpToDate && insp.workerUpToDate && insp.iniTargetMatch && insp.streamlineDlssGUnshielded == 0) {
@@ -2563,14 +2566,10 @@ static DeploymentInspection InspectDgnbDeployment(
             insp.deployed = true;
             insp.needsUpdate = true;
         }
-    } else if (anyArtifact) {
+    } else {
         insp.status = "partial";
         insp.deployed = false;
         insp.needsUpdate = true;
-    } else {
-        insp.status = "not_deployed";
-        insp.deployed = false;
-        insp.needsUpdate = false;
     }
 
     return insp;
@@ -2627,7 +2626,7 @@ static bool HandleDeployBridge(const JsonValue& params, JsonValue& outData, std:
         return false;
     }
 
-    std::vector<GpuInfo> gpus = EnumerateGpus();
+    const std::vector<GpuInfo>& gpus = GetCachedGpus(true);
     if (gpus.empty()) {
         errOut = "No DXGI hardware GPUs detected.";
         return false;
@@ -3050,10 +3049,9 @@ static bool HandleSaveAndReloadConfig(const JsonValue& params, JsonValue& outDat
     const JsonValue& cfg = (cfgPtr && cfgPtr->type == JsonValue::Type::Object) ? *cfgPtr : emptyCfg;
 
     const GpuInfo* workerGpuPtr = nullptr;
-    std::vector<GpuInfo> gpus;
     if (!liveTune && params.Find("workerGpuIndex") != nullptr) {
         int workerIdx = (int)params.GetInt("workerGpuIndex", -1);
-        gpus = EnumerateGpus();
+        const std::vector<GpuInfo>& gpus = GetCachedGpus(false);
         if (workerIdx >= 0 && workerIdx < (int)gpus.size()) {
             workerGpuPtr = &gpus[(size_t)workerIdx];
         }
@@ -3085,7 +3083,7 @@ static bool HandleSaveAndReloadConfig(const JsonValue& params, JsonValue& outDat
 }
 
 static JsonValue HandleGetLiveTelemetry() {
-    std::vector<GpuInfo> gpus = EnumerateGpus();
+    const std::vector<GpuInfo>& gpus = GetCachedGpus(false);
     bool nvmlAvail = g_nvml.IsAvailable();
 
     JsonValue gpusArr = JsonValue::MakeArray();
@@ -3343,107 +3341,6 @@ static bool HandleExportDiagnostics(const JsonValue& params, JsonValue& outData,
     outData = JsonValue::MakeObject();
     outData.Set("exported", JsonValue::MakeBool(true));
     outData.Set("zipPath", JsonValue::MakeWideString(zipPath));
-    return true;
-}
-
-static bool HandleInstallRtssPreset(JsonValue& outData, std::string& errOut) {
-    RtssStatus rtss = DetectRtss();
-    if (!rtss.installed) {
-        errOut = "RivaTuner Statistics Server (RTSS) installation not found.";
-        return false;
-    }
-
-    std::wstring exeDir = GetExeDirW();
-    std::wstring srcOvl = JoinPath(exeDir, L"presets\\rtss\\classic_dual_gpu.ovl");
-    if (!FileExistsW(srcOvl)) {
-        std::wstring parentOvl = JoinPath(GetParentDir(exeDir), L"presets\\rtss\\classic_dual_gpu.ovl");
-        if (FileExistsW(parentOvl)) srcOvl = parentOvl;
-    }
-    if (!FileExistsW(srcOvl)) {
-        errOut = "Preset file not found: " + WideToUtf8(srcOvl);
-        return false;
-    }
-
-    if (!EnsureDirRecursiveW(rtss.overlaysDir)) {
-        errOut = "Failed to access or create RTSS Overlays directory (try running as Administrator): " + WideToUtf8(rtss.overlaysDir);
-        return false;
-    }
-
-    std::wstring dstOvl = JoinPath(rtss.overlaysDir, L"classic_dual_gpu.ovl");
-    std::wstring bakOvl = dstOvl + L".orig_bak";
-    std::wstring backupRecorded;
-
-    if (FileExistsW(dstOvl) && !FileExistsW(bakOvl) && !FilesAreByteEqual(dstOvl, srcOvl)) {
-        if (!CopyFileW(dstOvl.c_str(), bakOvl.c_str(), FALSE)) {
-            DWORD e = GetLastError();
-            errOut = (e == ERROR_ACCESS_DENIED)
-                ? "Permission denied writing to RTSS Overlays folder. Please run DualGPU-Bridge.exe as Administrator."
-                : ("Failed to back up existing RTSS preset: Win32 error " + std::to_string(e));
-            return false;
-        }
-        backupRecorded = bakOvl;
-    } else if (FileExistsW(bakOvl)) {
-        backupRecorded = bakOvl;
-    }
-
-    std::wstring cfgPath = JoinPath(rtss.overlaysDir, L"OverlayEditor.cfg");
-    std::wstring cfgBak  = cfgPath + L".orig_bak";
-    if (FileExistsW(cfgPath) && !FileExistsW(cfgBak)) {
-        CopyFileW(cfgPath.c_str(), cfgBak.c_str(), FALSE);
-        if (backupRecorded.empty()) backupRecorded = cfgBak;
-    }
-
-    if (!CopyFileW(srcOvl.c_str(), dstOvl.c_str(), FALSE)) {
-        DWORD e = GetLastError();
-        errOut = (e == ERROR_ACCESS_DENIED)
-            ? "Permission denied writing to RTSS Overlays folder. Please run DualGPU-Bridge.exe as Administrator."
-            : ("Failed to copy RTSS preset: Win32 error " + std::to_string(e));
-        return false;
-    }
-
-    outData = JsonValue::MakeObject();
-    outData.Set("installed", JsonValue::MakeBool(true));
-    outData.Set("targetPath", JsonValue::MakeWideString(dstOvl));
-    outData.Set("backupPath", JsonValue::MakeWideString(backupRecorded));
-    return true;
-}
-
-static bool HandleRestoreRtssPreset(JsonValue& outData, std::string& errOut) {
-    RtssStatus rtss = DetectRtss();
-    if (!rtss.installed) {
-        errOut = "RivaTuner Statistics Server (RTSS) installation not found.";
-        return false;
-    }
-
-    std::wstring dstOvl = JoinPath(rtss.overlaysDir, L"classic_dual_gpu.ovl");
-    std::wstring bakOvl = dstOvl + L".orig_bak";
-    if (FileExistsW(bakOvl)) {
-        if (!MoveFileExW(bakOvl.c_str(), dstOvl.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            DWORD e = GetLastError();
-            errOut = (e == ERROR_ACCESS_DENIED)
-                ? "Permission denied modifying RTSS Overlays folder. Please run DualGPU-Bridge.exe as Administrator."
-                : ("Failed to restore RTSS backup: Win32 error " + std::to_string(e));
-            return false;
-        }
-    } else if (FileExistsW(dstOvl)) {
-        if (!DeleteFileW(dstOvl.c_str())) {
-            DWORD e = GetLastError();
-            errOut = (e == ERROR_ACCESS_DENIED)
-                ? "Permission denied removing RTSS preset. Please run DualGPU-Bridge.exe as Administrator."
-                : ("Failed to remove RTSS preset: Win32 error " + std::to_string(e));
-            return false;
-        }
-    }
-
-    std::wstring cfgPath = JoinPath(rtss.overlaysDir, L"OverlayEditor.cfg");
-    std::wstring cfgBak  = cfgPath + L".orig_bak";
-    if (FileExistsW(cfgBak)) {
-        MoveFileExW(cfgBak.c_str(), cfgPath.c_str(), MOVEFILE_REPLACE_EXISTING);
-    }
-
-    outData = JsonValue::MakeObject();
-    outData.Set("restored", JsonValue::MakeBool(true));
-    outData.Set("targetPath", JsonValue::MakeWideString(dstOvl));
     return true;
 }
 
@@ -3812,10 +3709,6 @@ static void ProcessRpcMessage(const std::string& msgUtf8) {
         ok = HandleLaunchGame(g_hwnd, params, data, errMsg);
     } else if (method == "exportDiagnostics") {
         ok = HandleExportDiagnostics(params, data, errMsg);
-    } else if (method == "installRtssPreset") {
-        ok = HandleInstallRtssPreset(data, errMsg);
-    } else if (method == "restoreRtssPreset") {
-        ok = HandleRestoreRtssPreset(data, errMsg);
     } else {
         ok = false;
         errMsg = "Unknown RPC method: " + method;
@@ -4026,6 +3919,11 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ResizeWebView();
             return 0;
         }
+
+        case WM_DISPLAYCHANGE:
+        case WM_DEVICECHANGE:
+            g_cachedGpusValid = false;
+            break;
 
         case WM_TIMER:
             if (wp == kTelemetryTimerId) {

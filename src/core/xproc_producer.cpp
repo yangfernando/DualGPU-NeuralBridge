@@ -15,6 +15,10 @@
 #include <cwchar>
 #include <algorithm>
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "winmm.lib")
 
@@ -248,8 +252,9 @@ static LARGE_INTEGER               g_nextPaceTick = {};
 //   LowLatencyMode=2 : Ultra 0-Queue (wait current frame GPU finish, lowest latency)
 static int                         g_lowLatencyMode = 1;
 static HANDLE                      g_reflexEv = nullptr;
+static HANDLE                      g_hiResTimer = nullptr;
+static INIT_ONCE                   g_hiResTimerOnce = INIT_ONCE_STATIC_INIT;
 static double                      g_jitSleepMs = 0.0;
-static LARGE_INTEGER               g_lastIniCheckTick = {};
 static LARGE_INTEGER               g_lastReflexLogTick = {};
 static uint64_t                    g_reflexLogFrames = 0;
 static double                      g_reflexWaitSumMs = 0.0;
@@ -274,20 +279,119 @@ static bool g_loggedFirstNgx = false;
 static bool g_loggedFirstPresent = false;
 static thread_local bool g_inPresent = false;
 
-static void Log(const char* fmt, ...) {
-    if (!g_xprocDir[0]) return;
+static constexpr uint32_t kLogRingCap = 64;
+static constexpr uint32_t kLogLineMax = 512;
+struct AsyncLogRing {
+    CRITICAL_SECTION cs;
+    HANDLE           ev;
+    HANDLE           thread;
+    bool             csInit;
+    volatile bool    inDllMain;
+    volatile bool    threadStarted;
+    volatile bool    shuttingDown;
+    uint32_t         head;
+    uint32_t         tail;
+    uint32_t         count;
+    char             lines[kLogRingCap][kLogLineMax];
+};
+static AsyncLogRing g_logRing = {};
+
+static void WriteLogLineSync(const char* line) {
+    if (!g_xprocDir[0] || !line || !line[0]) return;
     wchar_t logPath[MAX_PATH] = {};
     swprintf_s(logPath, L"%sproducer.log", g_xprocDir);
     FILE* f = nullptr;
     if (_wfopen_s(&f, logPath, L"a") == 0 && f) {
-        SYSTEMTIME st; GetLocalTime(&st);
-        fprintf(f, "%02u:%02u:%02u.%03u [P:%lu] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentProcessId());
-        va_list ap; va_start(ap, fmt);
-        vfprintf(f, fmt, ap);
-        va_end(ap);
-        fprintf(f, "\n");
+        fputs(line, f);
+        fputc('\n', f);
         fclose(f);
     }
+}
+
+static DWORD WINAPI ProducerLogThreadProc(LPVOID) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    char batch[kLogRingCap][kLogLineMax];
+    for (;;) {
+        WaitForSingleObject(g_logRing.ev, 250);
+        uint32_t n = 0;
+        bool done = false;
+        EnterCriticalSection(&g_logRing.cs);
+        while (g_logRing.count > 0 && n < kLogRingCap) {
+            strncpy_s(batch[n], g_logRing.lines[g_logRing.head], _TRUNCATE);
+            g_logRing.head = (g_logRing.head + 1) % kLogRingCap;
+            g_logRing.count--;
+            n++;
+        }
+        done = (g_logRing.shuttingDown && g_logRing.count == 0);
+        LeaveCriticalSection(&g_logRing.cs);
+
+        if (n > 0 && g_xprocDir[0]) {
+            wchar_t logPath[MAX_PATH] = {};
+            swprintf_s(logPath, L"%sproducer.log", g_xprocDir);
+            FILE* f = nullptr;
+            if (_wfopen_s(&f, logPath, L"a") == 0 && f) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    fputs(batch[i], f);
+                    fputc('\n', f);
+                }
+                fclose(f);
+            }
+        }
+        if (done) break;
+    }
+    return 0;
+}
+
+static void EnsureProducerLogThreadStarted() {
+    if (g_logRing.threadStarted || g_logRing.inDllMain || !g_logRing.csInit || g_logRing.shuttingDown) return;
+    EnterCriticalSection(&g_logRing.cs);
+    if (!g_logRing.threadStarted && !g_logRing.shuttingDown) {
+        if (!g_logRing.ev) g_logRing.ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (g_logRing.ev) {
+            HANDLE h = CreateThread(nullptr, 0, ProducerLogThreadProc, nullptr, 0, nullptr);
+            if (h) {
+                g_logRing.thread = h;
+                g_logRing.threadStarted = true;
+            }
+        }
+    }
+    LeaveCriticalSection(&g_logRing.cs);
+}
+
+static void Log(const char* fmt, ...) {
+    if (!g_xprocDir[0]) return;
+    char msg[kLogLineMax] = {};
+    SYSTEMTIME st; GetLocalTime(&st);
+    int prefixLen = _snprintf_s(msg, sizeof(msg), _TRUNCATE,
+        "%02u:%02u:%02u.%03u [P:%lu] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentProcessId());
+    if (prefixLen < 0) prefixLen = 0;
+    if ((size_t)prefixLen < sizeof(msg) - 1) {
+        va_list ap; va_start(ap, fmt);
+        _vsnprintf_s(msg + prefixLen, sizeof(msg) - (size_t)prefixLen, _TRUNCATE, fmt, ap);
+        va_end(ap);
+    }
+
+    if (g_logRing.inDllMain || !g_logRing.csInit || g_logRing.shuttingDown) {
+        WriteLogLineSync(msg);
+        return;
+    }
+
+    EnsureProducerLogThreadStarted();
+    if (!g_logRing.threadStarted) {
+        WriteLogLineSync(msg);
+        return;
+    }
+
+    EnterCriticalSection(&g_logRing.cs);
+    if (g_logRing.count >= kLogRingCap) {
+        g_logRing.head = (g_logRing.head + 1) % kLogRingCap;
+        g_logRing.count--;
+    }
+    strncpy_s(g_logRing.lines[g_logRing.tail], msg, _TRUNCATE);
+    g_logRing.tail = (g_logRing.tail + 1) % kLogRingCap;
+    g_logRing.count++;
+    LeaveCriticalSection(&g_logRing.cs);
+    if (g_logRing.ev) SetEvent(g_logRing.ev);
 }
 
 static inline D3D12_TEXTURE_BARRIER MakeTexBarrier(
@@ -437,8 +541,13 @@ static bool InstallInlineHook(void* target, void* detour, void** ppOrig) {
     *(uint32_t*)(tramp + copied + 2) = 0;
     *(uint64_t*)(tramp + copied + 6) = (uint64_t)(p + copied);
 
+    *ppOrig = tramp;
+    MemoryBarrier();
+
     DWORD oldProt = 0;
     if (!VirtualProtect(p, copied, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        *ppOrig = nullptr;
+        MemoryBarrier();
         VirtualFree(tramp, 0, MEM_RELEASE);
         return false;
     }
@@ -450,7 +559,8 @@ static bool InstallInlineHook(void* target, void* detour, void** ppOrig) {
     VirtualProtect(p, copied, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), p, copied);
     FlushInstructionCache(GetCurrentProcess(), tramp, 64);
-    *ppOrig = tramp;
+    DWORD dummyProt = 0;
+    VirtualProtect(tramp, 64, PAGE_EXECUTE_READ, &dummyProt);
     return true;
 }
 
@@ -920,7 +1030,6 @@ static void InitSharedTransport(ID3D12Device* dev, ID3D12CommandQueue* q, IDXGIS
         dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_auxDmaDoneFence));
         g_auxDmaDoneEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     }
-    QueryPerformanceCounter(&g_lastIniCheckTick);
     QueryPerformanceCounter(&g_lastReflexLogTick);
 
     D3D12_COMMAND_QUEUE_DESC cqd = {};
@@ -1156,7 +1265,8 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
                 m.depthFormat = cap.depthFmt; m.depthRowPitch = cap.depthPitch;
                 m.hasMVec = cap.hasMVec; m.mvWidth = cap.mvW; m.mvHeight = cap.mvH;
                 m.mvFormat = cap.mvFmt; m.mvRowPitch = cap.mvPitch;
-                m.mvScaleX = cap.mvScaleX; m.mvScaleY = cap.mvScaleY; m.reset = cap.reset; m.depthInverted = 1;
+                m.mvScaleX = cap.mvScaleX; m.mvScaleY = cap.mvScaleY; m.reset = cap.reset;
+                m.depthInverted = g_ngxCreateFlagsValid ? ((g_ngxCreateFlags & 0x08) ? 1u : 0u) : 1u;
                 m.hasJitter = cap.hasJitter; m.jitterX = cap.jitterX; m.jitterY = cap.jitterY;
             } else {
                 m.hasDepth = 0; m.hasMVec = 0; m.mvScaleX = 1.0f; m.mvScaleY = 1.0f; m.reset = 1; m.depthInverted = 1;
@@ -1184,21 +1294,50 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
     bb->Release();
 }
 
-static void SleepPreciseMs(double ms) {
-    if (ms <= 0.15 || g_qpcFreq.QuadPart == 0) return;
-    LARGE_INTEGER start, now;
-    QueryPerformanceCounter(&start);
-    LONGLONG target = start.QuadPart + (LONGLONG)(ms * (double)g_qpcFreq.QuadPart / 1000.0);
-    for (;;) {
-        QueryPerformanceCounter(&now);
-        if (now.QuadPart >= target) break;
-        double remMs = (double)(target - now.QuadPart) * 1000.0 / (double)g_qpcFreq.QuadPart;
-        if (remMs > 2.0) {
-            Sleep((DWORD)(remMs - 1.2));
-        } else {
+static BOOL CALLBACK InitHiResTimerCb(PINIT_ONCE, PVOID, PVOID*) {
+    g_hiResTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    return TRUE;
+}
+
+static void SleepUntilTargetQpc(LONGLONG targetTick) {
+    if (g_qpcFreq.QuadPart == 0) return;
+    InitOnceExecuteOnce(&g_hiResTimerOnce, InitHiResTimerCb, nullptr, nullptr);
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    double remMs = (double)(targetTick - now.QuadPart) * 1000.0 / (double)g_qpcFreq.QuadPart;
+    if (remMs <= 0.0) return;
+
+    if (g_hiResTimer) {
+        if (remMs > 0.55) {
+            double timerMs = remMs - 0.35;
+            LARGE_INTEGER due;
+            due.QuadPart = -(LONGLONG)(timerMs * 10000.0);
+            if (due.QuadPart < 0 && SetWaitableTimer(g_hiResTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(g_hiResTimer, (DWORD)(timerMs + 50.0));
+            }
+        }
+        for (;;) {
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart >= targetTick) break;
             YieldProcessor();
         }
+    } else {
+        for (;;) {
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart >= targetTick) break;
+            double r = (double)(targetTick - now.QuadPart) * 1000.0 / (double)g_qpcFreq.QuadPart;
+            if (r > 2.0) Sleep(1);
+            else YieldProcessor();
+        }
     }
+}
+
+static void SleepPreciseMs(double ms) {
+    if (ms <= 0.15 || g_qpcFreq.QuadPart == 0) return;
+    LARGE_INTEGER start;
+    QueryPerformanceCounter(&start);
+    LONGLONG target = start.QuadPart + (LONGLONG)(ms * (double)g_qpcFreq.QuadPart / 1000.0);
+    SleepUntilTargetQpc(target);
 }
 
 static void ReflexLowLatencyWait() {
@@ -1207,14 +1346,10 @@ static void ReflexLowLatencyWait() {
         return;
     }
 
-    // Live-reload LowLatencyMode immediately on Dashboard reloadSeq or every 2 seconds (zero restart tuning!)
+    // Live-reload LowLatencyMode immediately on Dashboard reloadSeq (zero Present() disk polling)
     static uint32_t s_lastReloadSeq = 0;
-    LARGE_INTEGER t0;
-    QueryPerformanceCounter(&t0);
     uint32_t curSeq = g_shm->live.reloadSeq;
-    bool seqChanged = (curSeq != s_lastReloadSeq);
-    if (g_xprocDir[0] && (seqChanged || (double)(t0.QuadPart - g_lastIniCheckTick.QuadPart) / (double)g_qpcFreq.QuadPart >= 2.0)) {
-        g_lastIniCheckTick = t0;
+    if (g_xprocDir[0] && curSeq != s_lastReloadSeq) {
         s_lastReloadSeq = curSeq;
         wchar_t iniPath[MAX_PATH] = {};
         swprintf_s(iniPath, L"%sxproc_mgpu.ini", g_xprocDir);
@@ -1240,9 +1375,10 @@ static void ReflexLowLatencyWait() {
     uint64_t targetVal = (g_lowLatencyMode == 2) ? fid : (fid - 1);
     double waitMs = 0.0;
     if (g_dirReadyFence->GetCompletedValue() < targetVal) {
+        LARGE_INTEGER t0, t1;
+        QueryPerformanceCounter(&t0);
         g_dirReadyFence->SetEventOnCompletion(targetVal, g_reflexEv);
         WaitForSingleObject(g_reflexEv, 100);
-        LARGE_INTEGER t1;
         QueryPerformanceCounter(&t1);
         waitMs = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)g_qpcFreq.QuadPart;
     }
@@ -1262,8 +1398,7 @@ static void ReflexLowLatencyWait() {
         if (g_jitSleepMs < 0.0) g_jitSleepMs = 0.0;
         if (g_jitSleepMs > 18.0) g_jitSleepMs = 18.0;
 
-        // Only apply JIT sleep when game GPU was actually GPU-bound right now (waitMs >= 0.2 ms)
-        if (waitMs >= 0.2 && g_jitSleepMs > 0.3) {
+        if (g_jitSleepMs > 0.3) {
             appliedJitMs = g_jitSleepMs;
             SleepPreciseMs(appliedJitMs);
         }
@@ -1326,12 +1461,8 @@ static void PaceProducerAfterPresent() {
         return;
     }
 
-    while (now.QuadPart < g_nextPaceTick.QuadPart) {
-        double remMs = (double)(g_nextPaceTick.QuadPart - now.QuadPart) * 1000.0 / (double)g_qpcFreq.QuadPart;
-        if (remMs > 2.5) Sleep((DWORD)(remMs - 1.5));
-        else YieldProcessor();
-        QueryPerformanceCounter(&now);
-    }
+    SleepUntilTargetQpc(g_nextPaceTick.QuadPart);
+    QueryPerformanceCounter(&now);
     g_nextPaceTick.QuadPart = std::max(g_nextPaceTick.QuadPart + stepTicks, now.QuadPart + stepTicks / 2);
 }
 
@@ -1619,11 +1750,14 @@ static void ResolveXProcDir(HINSTANCE hinst) {
     swprintf_s(g_xprocDir, L"%s\\xproc\\", modPath);
 }
 
-BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID lpReserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
         InitializeCriticalSection(&g_cs);
         g_csInit = true;
+        InitializeCriticalSection(&g_logRing.cs);
+        g_logRing.csInit = true;
+        g_logRing.inDllMain = true;
         ResolveXProcDir(hinst);
 
         wchar_t exePath[MAX_PATH] = {};
@@ -1665,8 +1799,17 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
                 g_exeBase, g_useEnhancedBarriers ? 1 : 0, g_iatPatchedCount, g_inlineDxgiHooked ? 1 : 0,
                 cfgTarget[0] ? cfgTarget : L"(none)", g_xprocDir);
         }
+        g_logRing.inDllMain = false;
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_shm) g_shm->shutdownFlag = 1;
+        g_logRing.shuttingDown = true;
+        if (g_logRing.ev) SetEvent(g_logRing.ev);
+        if (lpReserved == nullptr && g_logRing.thread) {
+            WaitForSingleObject(g_logRing.thread, 500);
+        }
+        if (g_logRing.thread) { CloseHandle(g_logRing.thread); g_logRing.thread = nullptr; }
+        if (g_logRing.ev) { CloseHandle(g_logRing.ev); g_logRing.ev = nullptr; }
+        if (g_hiResTimer) { CloseHandle(g_hiResTimer); g_hiResTimer = nullptr; }
         if (g_auxDmaDoneEv) { CloseHandle(g_auxDmaDoneEv); g_auxDmaDoneEv = nullptr; }
         if (g_reflexEv) { CloseHandle(g_reflexEv); g_reflexEv = nullptr; }
         if (g_timerBoosted) timeEndPeriod(1);

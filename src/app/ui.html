@@ -1228,27 +1228,11 @@
     white-space: nowrap;
   }
 
-  /* Extras */
-  .extras-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-    gap: 12px;
-  }
-
-  .rtss-preview {
-    border-radius: var(--radius-md);
-    background: rgba(8, 12, 21, 0.85);
-    border: 1px solid var(--border);
-    padding: 10px;
-    margin: 8px 0 10px;
-    display: flex;
-    justify-content: center;
-  }
-
+  /* About & Architecture */
   .about-list {
     display: flex;
     flex-direction: column;
-    gap: 9px;
+    gap: 11px;
     font-size: 12.5px;
     color: var(--text-sub);
   }
@@ -1384,7 +1368,7 @@
     .topology-grid { grid-template-columns: minmax(0, 1fr); }
     .dma-link { flex-direction: row; padding: 2px 0; }
     .dma-track { width: 90px; }
-    .tuning-grid, .hw-grid, .extras-grid, .dll-grid { grid-template-columns: minmax(0, 1fr); }
+    .tuning-grid, .hw-grid, .dll-grid { grid-template-columns: minmax(0, 1fr); }
     .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .collapse-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .hotkey-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1429,8 +1413,8 @@
         <span data-i18n="nav_monitor">实时监控与诊断</span>
       </button>
       <button class="nav-item" data-page="extras" data-tip="nav_extras" onclick="switchPage('extras')">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg>
-        <span data-i18n="nav_extras">附加工具与关于</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+        <span data-i18n="nav_extras">关于与架构</span>
       </button>
     </nav>
 
@@ -1930,60 +1914,25 @@
         </div>
       </section>
 
-      <!-- PAGE 4: Extras & About -->
+      <!-- PAGE 4: About & Architecture -->
       <section class="page" id="page-extras">
-        <div class="extras-grid">
-          <!-- RTSS Dual-GPU Glass HUD -->
-          <div class="card">
-            <div class="card-header">
-              <div class="card-title" data-tip="rtss_preset"><span class="dot-accent green"></span><span data-i18n="rtss_title">RTSS 双卡暗色玻璃 HUD 预设</span></div>
-              <span class="chip" id="rtssStatusChip">-</span>
-            </div>
-            <p style="font-size:12px;color:var(--text-sub);" id="rtssDirText">Overlays: -</p>
-
-            <div class="rtss-preview" data-tip="rtss_preset">
-              <svg width="100%" viewBox="0 0 380 128" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect x="4" y="4" width="372" height="120" rx="12" fill="#0D1322" stroke="rgba(148,163,184,0.28)" stroke-width="1.2"/>
-                <rect x="14" y="14" width="168" height="100" rx="8" fill="rgba(56,189,248,0.08)" stroke="rgba(56,189,248,0.32)"/>
-                <text x="24" y="33" fill="#38BDF8" font-family="Consolas,monospace" font-size="11" font-weight="bold">GAME GPU · PROCESS A</text>
-                <text x="24" y="54" fill="#F1F5F9" font-family="Consolas,monospace" font-size="18" font-weight="bold">68.4 FPS</text>
-                <text x="24" y="75" fill="#94A3B8" font-family="Consolas,monospace" font-size="10.5">GPU 97%  62°C  392W</text>
-                <rect x="24" y="88" width="146" height="6" rx="3" fill="rgba(148,163,184,0.2)"/>
-                <rect x="24" y="88" width="102" height="6" rx="3" fill="#38BDF8"/>
-                <rect x="198" y="14" width="168" height="100" rx="8" fill="rgba(118,224,0,0.08)" stroke="rgba(118,224,0,0.34)"/>
-                <text x="208" y="33" fill="#76E000" font-family="Consolas,monospace" font-size="11" font-weight="bold">DLSS5 + MFG 3X · B</text>
-                <text x="208" y="54" fill="#76E000" font-family="Consolas,monospace" font-size="18" font-weight="bold">140.0 FPS</text>
-                <text x="208" y="75" fill="#94A3B8" font-family="Consolas,monospace" font-size="10.5">GPU 64%  51°C  218W</text>
-                <rect x="208" y="88" width="146" height="6" rx="3" fill="rgba(148,163,184,0.2)"/>
-                <rect x="208" y="88" width="76" height="6" rx="3" fill="#76E000"/>
-              </svg>
-            </div>
-
-            <div class="action-buttons">
-              <button class="btn btn-primary" id="btnInstallRtss" data-tip="btn_rtss_install" onclick="installRtssAction()" data-i18n="btn_rtss_install">一键安装预设</button>
-              <button class="btn" id="btnRestoreRtss" data-tip="btn_rtss_restore" onclick="restoreRtssAction()" data-i18n="btn_rtss_restore">还原备份</button>
-            </div>
+        <div class="card" style="max-width: 860px; width: 100%; margin: 0 auto;">
+          <div class="card-header">
+            <div class="card-title"><span class="dot-accent"></span><span data-i18n="about_title">开源合规与架构说明</span></div>
+            <span class="chip cyan" id="aboutLicenseBadge">MIT License</span>
           </div>
-
-          <!-- Open-Source Compliance & About -->
-          <div class="card">
-            <div class="card-header">
-              <div class="card-title"><span class="dot-accent"></span><span data-i18n="about_title">开源合规与架构说明</span></div>
-              <span class="chip cyan" id="aboutLicenseBadge">MIT License</span>
+          <div class="about-list">
+            <div class="about-box">
+              <strong style="color:var(--text-main);display:block;margin-bottom:4px;" data-i18n="about_compliance_t">零闭源二进制分发声明</strong>
+              <span data-i18n="about_compliance_b">DualGPU-NeuralBridge 遵循 MIT 开源协议发布。仓库与编译分发包内不包含任何 NVIDIA 专有闭源 DLL（如 nvngx_dlssnr.dll、nvngx_dlssg.dll、sl.*.dll 等），所有神经网络推理均调用您本地已安装的合规运行库。</span>
             </div>
-            <div class="about-list">
-              <div class="about-box">
-                <strong style="color:var(--text-main);display:block;margin-bottom:4px;" data-i18n="about_compliance_t">零闭源二进制分发声明</strong>
-                <span data-i18n="about_compliance_b">DualGPU-NeuralBridge 遵循 MIT 开源协议发布。仓库与编译分发包内不包含任何 NVIDIA 专有闭源 DLL（如 nvngx_dlssnr.dll、nvngx_dlssg.dll、sl.*.dll 等），所有神经网络推理均调用您本地已安装的合规运行库。</span>
-              </div>
-              <div class="about-box">
-                <strong style="color:var(--text-main);display:block;margin-bottom:4px;" data-i18n="about_arch_t">3-Queue 跨进程异步桥接架构</strong>
-                <span data-i18n="about_arch_b">Process A（Game GPU）通过 Async COPY DMA 将 Color / Depth / MotionVectors 写入 ~475MB 3-Slot Ring 跨卡共享堆；Process B（Display GPU）以三队列并发执行 DMA 拉取、4K DLSS 5 + MFG 推理与零撕裂 VSync 呈现。</span>
-              </div>
-              <div class="about-box" style="display:flex;justify-content:space-between;align-items:center;">
-                <span data-i18n="about_ver_label">控制端版本</span>
-                <span class="chip" id="aboutVersionVal">v0.4.26</span>
-              </div>
+            <div class="about-box">
+              <strong style="color:var(--text-main);display:block;margin-bottom:4px;" data-i18n="about_arch_t">3-Queue 跨进程异步桥接架构</strong>
+              <span data-i18n="about_arch_b">Process A（Game GPU）通过 Async COPY DMA 将 Color / Depth / MotionVectors 写入 ~475MB 3-Slot Ring 跨卡共享堆；Process B（Display GPU）以三队列并发执行 DMA 拉取、4K DLSS 5 + MFG 推理与零撕裂 VSync 呈现。</span>
+            </div>
+            <div class="about-box" style="display:flex;justify-content:space-between;align-items:center;">
+              <span data-i18n="about_ver_label">控制端版本</span>
+              <span class="chip" id="aboutVersionVal">v0.4.26</span>
             </div>
           </div>
         </div>
@@ -2012,11 +1961,11 @@ const I18N = {
     nav_deploy: '快速部署',
     nav_tuning: '画质与帧生成',
     nav_monitor: '实时监控与诊断',
-    nav_extras: '附加工具与关于',
+    nav_extras: '关于与架构',
     sub_deploy: '配置双显卡拓扑、识别目标游戏并注入跨进程桥接层',
     sub_tuning: '实时调整 DLSS 5 神经渲染、多帧生成倍数与零撕裂同步参数',
     sub_monitor: '监控双卡负载、帧率延迟指标、信号健康度与全局热键',
-    sub_extras: '安装 RTSS 双卡玻璃 HUD 预设，查看开源合规与架构说明',
+    sub_extras: '查看开源合规声明、双卡跨进程架构与版本信息',
     status_active: 'BRIDGE ACTIVE',
     status_standby: 'STANDBY',
     warn_single_gpu: '仅检测到 1 张显卡。跨进程双卡神经渲染与 MFG 卸载需要主渲染卡 + 副输出卡协同工作，单卡仅可用于配置预览或单卡回环测试。',
@@ -2138,12 +2087,6 @@ const I18N = {
     hk_f9_11: '微调神经渲染强度 (Intensity -0.05 / +0.05)',
     hk_f10: '激活 / 暂停双卡桥接 (Arm / Disarm)',
     hk_f12: '手动重载 xproc_mgpu.ini 配置',
-    rtss_title: 'RTSS 双卡暗色玻璃 HUD 预设',
-    btn_rtss_install: '一键安装预设',
-    btn_rtss_restore: '还原备份',
-    rtss_not_found: '未检测到 RTSS',
-    rtss_installed: '已安装双卡预设',
-    rtss_ready: '已检测到 RTSS（未安装）',
     about_title: '开源合规与架构说明',
     about_compliance_t: '零闭源二进制分发声明',
     about_compliance_b: 'DualGPU-NeuralBridge 遵循 MIT 开源协议发布。仓库与编译分发包内不包含任何 NVIDIA 专有闭源 DLL（如 nvngx_dlssnr.dll、nvngx_dlssg.dll、sl.*.dll 等），所有神经网络推理均调用您本地已安装的合规运行库。',
@@ -2160,8 +2103,6 @@ const I18N = {
     toast_saved_live: '配置已保存并触发 50ms 游戏内实时热重载！',
     toast_saved_ini: '配置已写入 xproc_mgpu.ini，下次启动游戏时生效。',
     toast_exported: '诊断包已导出：',
-    toast_rtss_ok: 'RTSS 双卡玻璃 HUD 预设安装成功！',
-    toast_rtss_restored: '已还原安装前的 RTSS 配置备份。',
     toast_scan_ok: '目录扫描完成：',
     toast_resolved_root: '已自动定位至游戏主程序目录：',
     toast_scan_invalid: '目录无效或未找到可执行文件。',
@@ -2176,11 +2117,11 @@ const I18N = {
     nav_deploy: 'Quick Deploy',
     nav_tuning: 'Live Tuning',
     nav_monitor: 'Monitor & Diag',
-    nav_extras: 'Extras & About',
+    nav_extras: 'About & Architecture',
     sub_deploy: 'Configure dual-GPU topology, detect target game and deploy the cross-process bridge',
     sub_tuning: 'Live-tune DLSS 5 neural rendering, Multi-Frame Generation and zero-tearing sync',
     sub_monitor: 'Monitor dual-GPU telemetry, FPS/latency metrics, signal health and hotkeys',
-    sub_extras: 'Install the RTSS dual-GPU glass HUD preset and review open-source compliance',
+    sub_extras: 'Review open-source compliance, dual-GPU bridge architecture and version info',
     status_active: 'BRIDGE ACTIVE',
     status_standby: 'STANDBY',
     warn_single_gpu: 'Only 1 GPU detected. Cross-process neural rendering & MFG offloading requires a Game GPU + Display Worker GPU; single-GPU mode is limited to preview or loopback testing.',
@@ -2302,12 +2243,6 @@ const I18N = {
     hk_f9_11: 'Adjust Intensity (-0.05 / +0.05)',
     hk_f10: 'Arm / Disarm dual-GPU bridge',
     hk_f12: 'Manually reload xproc_mgpu.ini',
-    rtss_title: 'RTSS Dual-GPU Glass HUD Preset',
-    btn_rtss_install: 'Install Preset',
-    btn_rtss_restore: 'Restore Backup',
-    rtss_not_found: 'RTSS Not Detected',
-    rtss_installed: 'Preset Installed',
-    rtss_ready: 'RTSS Ready (Not Installed)',
     about_title: 'Open-Source Compliance & Architecture',
     about_compliance_t: 'Zero Proprietary Binary Distribution',
     about_compliance_b: 'DualGPU-NeuralBridge is released under the MIT License. Neither the repository nor release builds include any closed-source NVIDIA DLLs (nvngx_dlssnr.dll, nvngx_dlssg.dll, sl.*.dll). All neural inference runs against your locally installed libraries.',
@@ -2324,8 +2259,6 @@ const I18N = {
     toast_saved_live: 'Settings saved & 50ms live hot-reload triggered!',
     toast_saved_ini: 'Settings saved to xproc_mgpu.ini for next game launch.',
     toast_exported: 'Diagnostics ZIP exported: ',
-    toast_rtss_ok: 'RTSS dual-GPU glass HUD preset installed!',
-    toast_rtss_restored: 'Previous RTSS overlay backup restored.',
     toast_scan_ok: 'Directory scanned: ',
     toast_resolved_root: 'Auto-resolved game binary folder: ',
     toast_scan_invalid: 'Invalid directory or no executables found.',
@@ -2440,8 +2373,7 @@ function mockRpc(method, params) {
           display: { width: 3840, height: 2160, refreshHz: 144, recommendedLimitHz: 140 },
           recommendedGameGpuIndex: 0,
           recommendedWorkerGpuIndex: 1,
-          appVersion: '0.4.26',
-          rtss: { installed: true, overlaysDir: 'C:\\Program Files (x86)\\RivaTuner Statistics Server\\Plugins\\Client\\Overlays\\', presetInstalled: false, hasBackup: false }
+          appVersion: '0.4.26'
         });
       } else if (method === 'scanGameDir') {
         const p = params.path || 'C:\\Games\\Sample D3D12 Game';
@@ -2545,17 +2477,6 @@ function mockRpc(method, params) {
         resolve({ launched: true });
       } else if (method === 'exportDiagnostics') {
         resolve({ zipPath: 'C:\\Users\\Demo\\Desktop\\DualGPU_Diag_20261225.zip' });
-      } else if (method === 'installRtssPreset') {
-        if (STATE.sysInfo?.rtss) {
-          STATE.sysInfo.rtss.presetInstalled = true;
-        }
-        resolve({ installed: true, targetPath: '', backupPath: '' });
-      } else if (method === 'restoreRtssPreset') {
-        if (STATE.sysInfo?.rtss) {
-          STATE.sysInfo.rtss.presetInstalled = false;
-          STATE.sysInfo.rtss.hasBackup = false;
-        }
-        resolve({ restored: true, targetPath: '' });
       } else if (method === 'getLiveTelemetry') {
         STATE.mockTick++;
         const s = Math.sin(STATE.mockTick * 0.5);
@@ -2621,9 +2542,9 @@ const TIPS = {
       body: '实时查看游戏原生底帧、副卡输出帧率、桥接延迟、Depth/MVec/Jitter 捕获健康度与双卡 NVML 功耗/显存/温度，并支持导出诊断包。'
     },
     nav_extras: {
-      title: '附加工具与关于',
-      badge: 'RTSS · MIT',
-      body: '一键安装或还原 RTSS 双卡暗色玻璃 HUD 监控预设，并查看零闭源分发合规声明与跨进程架构说明。'
+      title: '关于与架构',
+      badge: 'MIT',
+      body: '查看零闭源分发合规声明、3-Queue 跨进程异步桥接架构说明以及当前控制端版本信息。'
     },
     lang_switch: {
       title: '界面语言切换',
@@ -3011,20 +2932,6 @@ const TIPS = {
       title: '一键导出诊断日志包',
       badge: '自动脱敏',
       body: '自动收集 producer.log、worker.log、xproc_mgpu.ini、bridge_manifest.json 与系统双卡遥测快照打包为桌面 ZIP（自动脱敏 Windows 用户名）以便排查反馈。'
-    },
-    rtss_preset: {
-      title: 'RTSS 双卡暗色玻璃 HUD 预设',
-      badge: '.ovl 模板',
-      body: '为 RivaTuner Statistics Server 提供与本控制端视觉统一的 36×12 双卡监控面板，可在游戏画面一角同时显示 Process A 与 Process B 的帧率、功耗与负载。'
-    },
-    btn_rtss_install: {
-      title: '一键安装 RTSS 预设',
-      badge: '自动备份',
-      body: '自动检测 RTSS Overlays 安装路径，先备份原有同名配置文件（.orig_bak）后写入 classic_dual_gpu.ovl；若提示权限不足，请以管理员身份运行本工具。'
-    },
-    btn_rtss_restore: {
-      title: '还原 RTSS 原始配置',
-      body: '恢复安装预设前备份的 .orig_bak 文件；若安装前原本没有该文件，则直接移除已安装的预设文件。'
     }
   },
   en: {
@@ -3044,9 +2951,9 @@ const TIPS = {
       body: 'Track native Base FPS, Worker Output FPS, added bridge latency, Depth/MVec/Jitter signal health, dual-GPU NVML hardware stats, and export diagnostics ZIPs.'
     },
     nav_extras: {
-      title: 'Extras & About',
-      badge: 'RTSS · MIT',
-      body: 'Install or restore the RTSS dual-GPU glass HUD overlay preset and review zero-proprietary-binary open-source compliance details.'
+      title: 'About & Architecture',
+      badge: 'MIT',
+      body: 'Review zero-proprietary-binary open-source compliance details, the 3-Queue cross-process async bridge architecture, and controller version info.'
     },
     lang_switch: {
       title: 'Language Switcher',
@@ -3434,20 +3341,6 @@ const TIPS = {
       title: 'Export Diagnostics ZIP',
       badge: 'Redacted',
       body: 'Packages producer.log, worker.log, xproc_mgpu.ini, bridge_manifest.json, and dual-GPU hardware telemetry into a Desktop ZIP (redacting your Windows username).'
-    },
-    rtss_preset: {
-      title: 'RTSS Dual-GPU Glass HUD Preset',
-      badge: '.ovl Overlay',
-      body: 'Installs a matching 36×12 dark glass RivaTuner overlay showing Process A and Process B FPS, power, temperature, and GPU load side-by-side in-game.'
-    },
-    btn_rtss_install: {
-      title: 'Install RTSS Preset',
-      badge: 'Auto Backup',
-      body: 'Detects your RTSS Overlays folder, backs up any existing files (.orig_bak), and copies classic_dual_gpu.ovl. Run as Administrator if UAC blocks Program Files writes.'
-    },
-    btn_rtss_restore: {
-      title: 'Restore RTSS Backup',
-      body: 'Restores the pre-install .orig_bak overlay backup, or removes classic_dual_gpu.ovl cleanly if no prior file existed.'
     }
   }
 };
@@ -3506,6 +3399,8 @@ function positionTooltip(anchor) {
   const rect = anchor.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return;
 
+  tip.style.left = '0px';
+  tip.style.top = '0px';
   const tipW = tip.offsetWidth;
   const tipH = tip.offsetHeight;
   const vw = window.innerWidth;
@@ -3574,6 +3469,10 @@ function initTooltips() {
   window.__dgnbTooltipsInit = true;
 
   document.addEventListener('mouseover', (e) => {
+    if ((e.buttons & 7) !== 0) {
+      hideTooltip();
+      return;
+    }
     const rawTarget = e.target;
     if (!(rawTarget instanceof Element)) return;
     // Let native title tooltips (e.g. truncated DLL path or dblclick value badge) display cleanly without overlapping
@@ -3620,7 +3519,11 @@ function initTooltips() {
   document.addEventListener('focusin', (e) => {
     if (!(e.target instanceof Element)) return;
     const target = e.target.closest('[data-tip]');
-    if (target) scheduleTooltipFor(target);
+    if (!target) return;
+    try {
+      if (!target.matches(':focus-visible')) return;
+    } catch (_) {}
+    scheduleTooltipFor(target);
   });
 
   document.addEventListener('focusout', () => {
@@ -3634,6 +3537,7 @@ function initTooltips() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') hideTooltip();
   });
+  window.addEventListener('resize', hideTooltip);
   window.addEventListener('blur', hideTooltip);
 }
 
@@ -3659,6 +3563,9 @@ function switchPage(page) {
     sec.classList.toggle('active', sec.id === `page-${page}`);
   });
   updatePageHeader();
+  if (page === 'monitor' && STATE.telemetry) {
+    renderMonitorPanel(STATE.telemetry);
+  }
 }
 
 function updatePageHeader() {
@@ -3734,7 +3641,6 @@ function renderSystemInfo() {
     workSel.value = String(STATE.workerGpuIndex);
   }
   updateGpuCardsMeta();
-  renderRtssInfo(info.rtss);
 }
 
 function getGpuByIndex(idx) {
@@ -4609,50 +4515,6 @@ async function exportDiagnosticsAction() {
   }
 }
 
-function renderRtssInfo(rtss) {
-  if (!rtss) return;
-  const chip = document.getElementById('rtssStatusChip');
-  if (!rtss.installed) {
-    chip.textContent = t('rtss_not_found');
-    chip.className = 'chip amber';
-  } else if (rtss.presetInstalled) {
-    chip.textContent = t('rtss_installed');
-    chip.className = 'chip green';
-  } else {
-    chip.textContent = t('rtss_ready');
-    chip.className = 'chip cyan';
-  }
-  document.getElementById('rtssDirText').textContent = `Overlays: ${rtss.overlaysDir || '-'}`;
-  document.getElementById('btnInstallRtss').disabled = !rtss.installed;
-  document.getElementById('btnRestoreRtss').disabled = !rtss.installed || (!rtss.hasBackup && !rtss.presetInstalled);
-}
-
-async function installRtssAction() {
-  try {
-    await rpc('installRtssPreset', {});
-    if (hasWebView) {
-      STATE.sysInfo = await rpc('getSystemInfo', {});
-    }
-    renderRtssInfo(STATE.sysInfo?.rtss);
-    showToastKey('toast_rtss_ok', '', 'ok');
-  } catch (e) {
-    showToast(e.message, 'err');
-  }
-}
-
-async function restoreRtssAction() {
-  try {
-    await rpc('restoreRtssPreset', {});
-    if (hasWebView) {
-      STATE.sysInfo = await rpc('getSystemInfo', {});
-    }
-    renderRtssInfo(STATE.sysInfo?.rtss);
-    showToastKey('toast_rtss_restored', '', 'ok');
-  } catch (e) {
-    showToast(e.message, 'err');
-  }
-}
-
 function applyTelemetry(data) {
   if (!data) return;
   STATE.telemetry = data;
@@ -4666,6 +4528,14 @@ function applyTelemetry(data) {
   const exeChip = document.getElementById('activeExeChip');
   exeChip.textContent = b.connected ? (b.activeExe || 'CONNECTED') : 'IDLE';
   exeChip.className = b.connected ? 'chip green' : 'chip';
+
+  if (STATE.page !== 'monitor') return;
+  renderMonitorPanel(data);
+}
+
+function renderMonitorPanel(data) {
+  if (!data) return;
+  const b = data.bridge || {};
 
   // KPIs
   document.getElementById('kpiBaseFps').textContent = b.connected ? Number(b.baseFps || 0).toFixed(1) : '--';
@@ -4748,12 +4618,14 @@ async function bootstrap() {
     STATE.suppressLiveApply = false;
   }
 
-  setInterval(async () => {
-    try {
-      const tele = await rpc('getLiveTelemetry', {});
-      applyTelemetry(tele);
-    } catch (_) {}
-  }, 1000);
+  if (!hasWebView) {
+    setInterval(async () => {
+      try {
+        const tele = await rpc('getLiveTelemetry', {});
+        applyTelemetry(tele);
+      } catch (_) {}
+    }, 1000);
+  }
 }
 
 bootstrap();

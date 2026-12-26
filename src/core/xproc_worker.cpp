@@ -10,6 +10,10 @@
 #include <atomic>
 #include <intrin.h>
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "user32.lib")
@@ -68,6 +72,9 @@ static std::atomic<bool> g_overlayVisible{true};
 static std::atomic<int>  g_viewMode{0}; // 0=DLSS5(+FG), 1=Split, 2=Input
 static std::atomic<int>  g_fgMultiLive{2};
 static std::atomic<int>  g_fgInvertLive{0};
+static std::atomic<int>  g_vsyncLive{0};
+static std::atomic<float> g_refreshLimitHzLive{140.0f};
+static std::atomic<int>  g_headlessTestLive{0};
 static std::atomic<bool> g_needRebuildFeature{false};
 static std::atomic<bool> g_forceResetNext{true};
 static std::atomic<bool> g_forceSyncNow{true};
@@ -126,18 +133,128 @@ static uint16_t FloatToHalf(float f) {
     return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
 }
 
-static void Log(const char* fmt, ...) {
-    if (!g_logPath[0]) return;
+static constexpr uint32_t kWorkerLogCap = 64;
+static constexpr uint32_t kWorkerLogMax = 768;
+struct WorkerAsyncLogRing {
+    CRITICAL_SECTION cs;
+    HANDLE           ev;
+    HANDLE           thread;
+    bool             csInit;
+    volatile bool    threadStarted;
+    volatile bool    shuttingDown;
+    uint32_t         head;
+    uint32_t         tail;
+    uint32_t         count;
+    char             lines[kWorkerLogCap][kWorkerLogMax];
+};
+static WorkerAsyncLogRing g_logRing = {};
+
+static void WriteWorkerLogLineSync(const char* line) {
+    if (!g_logPath[0] || !line || !line[0]) return;
     FILE* f = nullptr;
     if (_wfopen_s(&f, g_logPath, L"a") == 0 && f) {
-        SYSTEMTIME st; GetLocalTime(&st);
-        fprintf(f, "%02u:%02u:%02u.%03u [W:%lu] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentProcessId());
-        va_list ap; va_start(ap, fmt);
-        vfprintf(f, fmt, ap);
-        va_end(ap);
-        fprintf(f, "\n");
+        fputs(line, f);
+        fputc('\n', f);
         fclose(f);
     }
+}
+
+static DWORD WINAPI WorkerLogThreadProc(LPVOID) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    char batch[kWorkerLogCap][kWorkerLogMax];
+    for (;;) {
+        WaitForSingleObject(g_logRing.ev, 250);
+        uint32_t n = 0;
+        bool done = false;
+        EnterCriticalSection(&g_logRing.cs);
+        while (g_logRing.count > 0 && n < kWorkerLogCap) {
+            strncpy_s(batch[n], g_logRing.lines[g_logRing.head], _TRUNCATE);
+            g_logRing.head = (g_logRing.head + 1) % kWorkerLogCap;
+            g_logRing.count--;
+            n++;
+        }
+        done = (g_logRing.shuttingDown && g_logRing.count == 0);
+        LeaveCriticalSection(&g_logRing.cs);
+
+        if (n > 0 && g_logPath[0]) {
+            FILE* f = nullptr;
+            if (_wfopen_s(&f, g_logPath, L"a") == 0 && f) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    fputs(batch[i], f);
+                    fputc('\n', f);
+                }
+                fclose(f);
+            }
+        }
+        if (done) break;
+    }
+    return 0;
+}
+
+static void InitWorkerAsyncLog() {
+    if (g_logRing.csInit) return;
+    InitializeCriticalSection(&g_logRing.cs);
+    g_logRing.csInit = true;
+    g_logRing.ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (g_logRing.ev) {
+        HANDLE h = CreateThread(nullptr, 0, WorkerLogThreadProc, nullptr, 0, nullptr);
+        if (h) {
+            g_logRing.thread = h;
+            g_logRing.threadStarted = true;
+        }
+    }
+}
+
+static void StopWorkerAsyncLog() {
+    if (!g_logRing.csInit) return;
+    EnterCriticalSection(&g_logRing.cs);
+    g_logRing.shuttingDown = true;
+    LeaveCriticalSection(&g_logRing.cs);
+    if (g_logRing.ev) SetEvent(g_logRing.ev);
+    if (g_logRing.thread) {
+        WaitForSingleObject(g_logRing.thread, 1500);
+        CloseHandle(g_logRing.thread);
+        g_logRing.thread = nullptr;
+    }
+    g_logRing.threadStarted = false;
+    if (g_logRing.ev) { CloseHandle(g_logRing.ev); g_logRing.ev = nullptr; }
+    DeleteCriticalSection(&g_logRing.cs);
+    g_logRing.csInit = false;
+}
+
+static void Log(const char* fmt, ...) {
+    if (!g_logPath[0]) return;
+    char msg[kWorkerLogMax] = {};
+    SYSTEMTIME st; GetLocalTime(&st);
+    int prefixLen = _snprintf_s(msg, sizeof(msg), _TRUNCATE,
+        "%02u:%02u:%02u.%03u [W:%lu] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, GetCurrentProcessId());
+    if (prefixLen < 0) prefixLen = 0;
+    if ((size_t)prefixLen < sizeof(msg) - 1) {
+        va_list ap; va_start(ap, fmt);
+        _vsnprintf_s(msg + prefixLen, sizeof(msg) - (size_t)prefixLen, _TRUNCATE, fmt, ap);
+        va_end(ap);
+    }
+
+    if (!g_logRing.csInit || !g_logRing.threadStarted || g_logRing.shuttingDown) {
+        WriteWorkerLogLineSync(msg);
+        return;
+    }
+
+    EnterCriticalSection(&g_logRing.cs);
+    if (g_logRing.shuttingDown) {
+        LeaveCriticalSection(&g_logRing.cs);
+        WriteWorkerLogLineSync(msg);
+        return;
+    }
+    if (g_logRing.count >= kWorkerLogCap) {
+        g_logRing.head = (g_logRing.head + 1) % kWorkerLogCap;
+        g_logRing.count--;
+    }
+    strncpy_s(g_logRing.lines[g_logRing.tail], msg, _TRUNCATE);
+    g_logRing.tail = (g_logRing.tail + 1) % kWorkerLogCap;
+    g_logRing.count++;
+    LeaveCriticalSection(&g_logRing.cs);
+    if (g_logRing.ev) SetEvent(g_logRing.ev);
 }
 
 static float ReadIniFloat(const wchar_t* key, float def) {
@@ -207,6 +324,9 @@ static void LoadConfig() {
     ResolveFallbackDll(g_cfg.dlssgPath,   MAX_PATH, L"nvngx_dlssg.dll");
     g_fgMultiLive.store(g_cfg.fgMulti);
     g_fgInvertLive.store(g_cfg.fgInvertMv);
+    g_vsyncLive.store(g_cfg.vsync, std::memory_order_release);
+    g_refreshLimitHzLive.store(g_cfg.refreshLimitHz, std::memory_order_release);
+    g_headlessTestLive.store(g_cfg.headlessTest, std::memory_order_release);
     Log("Config v2.3: subsys=0x%08X bus=%d luid=0x%08X preset=%d nrPasses=%d p2Preset=%d p2Int=%.2f int=%.2f tone=%.2f FGMulti=%dx refreshLimit=%.1fHz vsync=%d pacing=%d pauseUnfocused=%d autoArm=%d",
         g_cfg.workerGpuSubsys, g_cfg.workerGpuBus, g_cfg.workerGpuLuidLow,
         g_cfg.preset, g_cfg.nrPasses, g_cfg.nrPass2Preset, g_cfg.nrPass2Intensity,
@@ -218,9 +338,8 @@ static void LoadConfig() {
 static void __stdcall NgxLogCb(const char* msg, int lvl, int comp) {
     if (!msg) return;
     if (lvl == 0 || strstr(msg, "error") || strstr(msg, "Error") || strstr(msg, "FAIL") || strstr(msg, "fail") || strstr(msg, "invalid") || strstr(msg, "Invalid")) {
-        static int s_ngxErrLogs = 0;
-        if (s_ngxErrLogs < 20) {
-            s_ngxErrLogs++;
+        static std::atomic<int> s_ngxErrLogs{0};
+        if (s_ngxErrLogs.fetch_add(1, std::memory_order_relaxed) < 20) {
             Log("[NGX:%d:%d] %s", lvl, comp, msg);
         }
     }
@@ -340,17 +459,24 @@ static IDXGIAdapter1* PickWorkerAdapter(IDXGIFactory6* fac, uint32_t gameLuidLow
 
 static bool IsBridgeDashboardPid(DWORD pid) {
     if (pid == 0) return false;
+    static DWORD s_lastFgPid = 0;
+    static bool s_lastIsDash = false;
+    if (pid == s_lastFgPid) return s_lastIsDash;
+
     HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!hProc) return false;
-    wchar_t img[MAX_PATH] = {};
-    DWORD cap = MAX_PATH;
     bool match = false;
-    if (QueryFullProcessImageNameW(hProc, 0, img, &cap) && cap > 0) {
-        const wchar_t* base = wcsrchr(img, L'\\');
-        base = base ? (base + 1) : img;
-        match = (_wcsicmp(base, L"DualGPU-Bridge.exe") == 0);
+    if (hProc) {
+        wchar_t img[MAX_PATH] = {};
+        DWORD cap = MAX_PATH;
+        if (QueryFullProcessImageNameW(hProc, 0, img, &cap) && cap > 0) {
+            const wchar_t* base = wcsrchr(img, L'\\');
+            base = base ? (base + 1) : img;
+            match = (_wcsicmp(base, L"DualGPU-Bridge.exe") == 0);
+        }
+        CloseHandle(hProc);
     }
-    CloseHandle(hProc);
+    s_lastFgPid = pid;
+    s_lastIsDash = match;
     return match;
 }
 
@@ -662,16 +788,36 @@ struct PresenterState {
 
 static PresenterState g_pres;
 
-static void SleepUntilQpc(LARGE_INTEGER target, LARGE_INTEGER freq) {
-    for (;;) {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        double remMs = (double)(target.QuadPart - now.QuadPart) * 1000.0 / (double)freq.QuadPart;
-        if (remMs <= 0.0) break;
-        if (remMs > 2.5) {
-            Sleep((DWORD)(remMs - 1.5));
-        } else {
+static void SleepUntilQpc(LARGE_INTEGER target, LARGE_INTEGER freq, HANDLE hiResTimer) {
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    double remMs = (double)(target.QuadPart - now.QuadPart) * 1000.0 / (double)freq.QuadPart;
+    if (remMs <= 0.0) return;
+
+    if (hiResTimer) {
+        if (remMs > 0.55) {
+            double timerMs = remMs - 0.35;
+            LARGE_INTEGER due;
+            due.QuadPart = -(LONGLONG)(timerMs * 10000.0);
+            if (due.QuadPart < 0 && SetWaitableTimer(hiResTimer, &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(hiResTimer, (DWORD)(timerMs + 50.0));
+            }
+        }
+        for (;;) {
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart >= target.QuadPart) break;
             YieldProcessor();
+        }
+    } else {
+        for (;;) {
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart >= target.QuadPart) break;
+            double r = (double)(target.QuadPart - now.QuadPart) * 1000.0 / (double)freq.QuadPart;
+            if (r > 2.5) {
+                Sleep(1);
+            } else {
+                YieldProcessor();
+            }
         }
     }
 }
@@ -701,6 +847,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
     g_pres.dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&pFence));
     HANDLE pFenceEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE readyEv  = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    HANDLE hiResTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     uint64_t pFenceVal = 0;
     uint64_t pAllocVal[kScBufs] = {};
     uint32_t pCursor = 0;
@@ -725,7 +872,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
     bool toastReady = false;
 
     auto ensureToastBaked = [&](LARGE_INTEGER nowQpc) -> bool {
-        if (g_cfg.headlessTest) return false;
+        if (g_headlessTestLive.load(std::memory_order_acquire)) return false;
         int64_t expQpc = g_toastExpireQpc.load(std::memory_order_acquire);
         if (expQpc == 0 || nowQpc.QuadPart >= expQpc) return false;
 
@@ -864,9 +1011,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         return toastReady;
     };
 
-    auto presentOneTexture = [&](ID3D12Resource* srcTex, ID3D12Resource* splitLeftTex, bool isSplit, bool isGen, int64_t jobPubQpc, double jobGpuMs) {
-        if (g_pres.waitableSc) WaitForSingleObject(g_pres.waitableSc, 8);
-
+    auto presentOneTexture = [&](ID3D12Resource* srcTex, ID3D12Resource* splitLeftTex, bool isSplit, bool isGen, int curVsync, int64_t jobPubQpc, double jobGpuMs) {
         uint32_t aIdx = pCursor % kScBufs;
         pCursor++;
         if (pAllocVal[aIdx] > 0 && pFence->GetCompletedValue() < pAllocVal[aIdx]) {
@@ -931,8 +1076,8 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         pCl->Close();
         ID3D12CommandList* lists[] = { pCl };
 
-        UINT syncInt = g_cfg.vsync ? 1 : 0;
-        UINT pFlags  = (!g_cfg.vsync && g_pres.allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+        UINT syncInt = curVsync ? 1 : 0;
+        UINT pFlags  = (!curVsync && g_pres.allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
 
         g_pres.presentQueue->ExecuteCommandLists(1, lists);
         g_pres.swapChain->Present(syncInt, pFlags);
@@ -985,7 +1130,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
             Log("PRESENT: %.1f fps | p2p=%.2f ms (sd=%.2f max=%.2f) | bridgeLat=+%.1fms (gpu=%.1fms max=%.1fms) | gen=%llu real=%llu | FG=%dx vsync=%d",
                 fps, mean, sd, p2pMax, avgLat, avgGpu, latTotalMax,
                 (unsigned long long)statGen, (unsigned long long)statReal,
-                g_fgMultiLive.load(), g_cfg.vsync);
+                g_fgMultiLive.load(), curVsync);
             if (g_pres.shm) {
                 g_pres.shm->live.presentFps  = (float)fps;
                 g_pres.shm->live.bridgeLatMs = (float)avgLat;
@@ -1035,16 +1180,19 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         double jobGpuMs = (job.publishQpc > 0 && gpuDoneTick.QuadPart > job.publishQpc)
             ? ((double)(gpuDoneTick.QuadPart - job.publishQpc) * 1000.0 / (double)freq.QuadPart) : -1.0;
 
+        const int curVsync = g_vsyncLive.load(std::memory_order_acquire);
+        const float curRefreshHz = g_refreshLimitHzLive.load(std::memory_order_acquire);
+
         uint32_t s = job.setIdx;
         uint32_t totalN = 1 + job.genCount;
         double baseStepMs = job.intervalMs / (double)totalN;
         double stepMs = baseStepMs;
-        if (g_cfg.refreshLimitHz > 0.0f) {
-            double effLimit = (g_cfg.refreshLimitHz > 10.0f) ? (double)g_cfg.refreshLimitHz : 10.0;
+        if (curRefreshHz > 0.0f) {
+            double effLimit = (curRefreshHz > 10.0f) ? (double)curRefreshHz : 10.0;
             double minStepMs = 1000.0 / effLimit;
             stepMs = std::max(minStepMs, baseStepMs);
-            if (backlog > 0 && job.genCount > 0) {
-                stepMs = minStepMs * 0.985;
+            if (backlog > 0 && job.genCount > 0 && baseStepMs > minStepMs) {
+                stepMs = std::max(minStepMs, baseStepMs * 0.96);
             }
         } else if (backlog > 0 && job.genCount > 0) {
             // Unlimited mode: still pace generated frames evenly, speed up slightly to drain backlog without bursting
@@ -1056,29 +1204,34 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         QueryPerformanceCounter(&now);
         if (nextDeadline.QuadPart == 0 ||
             now.QuadPart - nextDeadline.QuadPart > stepTicks * 2 ||
-            nextDeadline.QuadPart - now.QuadPart > stepTicks * 2) {
-            nextDeadline = now;
-        } else if (backlog == 0 && job.genCount > 0 && now.QuadPart > nextDeadline.QuadPart) {
-            // Frame arrived after nextDeadline with no backlog: re-anchor to `now` so
-            // gen->real stays evenly spaced by full `stepTicks` (fixes 2x FG half-step judder).
+            nextDeadline.QuadPart - now.QuadPart > stepTicks * 2 ||
+            now.QuadPart > nextDeadline.QuadPart) {
             nextDeadline = now;
         }
 
         for (uint32_t k = 0; k < totalN; ++k) {
             if (g_quit.load() || g_pres.pauseReq.load()) break;
-            if (job.genCount > 0) {
-                SleepUntilQpc(nextDeadline, freq);
+            if (g_pres.waitableSc) WaitForSingleObject(g_pres.waitableSc, 50);
+            if (!curVsync && (job.genCount > 0 || curRefreshHz > 0.0f)) {
+                LARGE_INTEGER preSleepNow;
+                QueryPerformanceCounter(&preSleepNow);
+                if (preSleepNow.QuadPart > nextDeadline.QuadPart) {
+                    nextDeadline = preSleepNow;
+                }
+                SleepUntilQpc(nextDeadline, freq, hiResTimer);
                 LARGE_INTEGER afterSleep;
                 QueryPerformanceCounter(&afterSleep);
-                nextDeadline.QuadPart = std::max(nextDeadline.QuadPart + stepTicks, afterSleep.QuadPart + stepTicks / 2);
+                nextDeadline.QuadPart = std::max(nextDeadline.QuadPart + stepTicks, afterSleep.QuadPart + stepTicks);
+            } else if (curVsync) {
+                nextDeadline.QuadPart = 0;
             }
             if (k < job.genCount) {
-                presentOneTexture(g_pres.texGen[s][k], nullptr, false, true, job.publishQpc, jobGpuMs);
+                presentOneTexture(g_pres.texGen[s][k], nullptr, false, true, curVsync, job.publishQpc, jobGpuMs);
             } else {
                 if (job.viewMode == 2) {
-                    presentOneTexture(g_pres.texColorSnap[s], nullptr, false, false, job.publishQpc, jobGpuMs);
+                    presentOneTexture(g_pres.texColorSnap[s], nullptr, false, false, curVsync, job.publishQpc, jobGpuMs);
                 } else {
-                    presentOneTexture(g_pres.texReal[s], g_pres.texColorSnap[s], (job.viewMode == 1), false, job.publishQpc, jobGpuMs);
+                    presentOneTexture(g_pres.texReal[s], g_pres.texColorSnap[s], (job.viewMode == 1), false, curVsync, job.publishQpc, jobGpuMs);
                 }
             }
         }
@@ -1095,6 +1248,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         WaitForSingleObject(pFenceEv, 1000);
     }
     if (toastUpload) { toastUpload->Release(); toastUpload = nullptr; }
+    if (hiResTimer) { CloseHandle(hiResTimer); hiResTimer = nullptr; }
     CloseHandle(pFenceEv);
     CloseHandle(readyEv);
     if (pFence) pFence->Release();
@@ -1233,6 +1387,56 @@ struct NvmlMonitor {
     }
 };
 static NvmlMonitor g_nvml;
+
+struct NvmlAsyncTelem {
+    CRITICAL_SECTION cs;
+    bool             csInit = false;
+    HANDLE           stopEv = nullptr;
+    HANDLE           thread = nullptr;
+    bool             valid  = false;
+    char             cached[512] = {};
+};
+static NvmlAsyncTelem g_nvmlAsync;
+
+static DWORD WINAPI NvmlTelemThreadProc(LPVOID) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        char buf[512] = {};
+        bool ok = g_nvml.FormatTelemetry(buf, sizeof(buf));
+        EnterCriticalSection(&g_nvmlAsync.cs);
+        if (ok) {
+            strncpy_s(g_nvmlAsync.cached, buf, _TRUNCATE);
+            g_nvmlAsync.valid = true;
+        }
+        LeaveCriticalSection(&g_nvmlAsync.cs);
+        if (g_quit.load()) break;
+        if (WaitForSingleObject(g_nvmlAsync.stopEv, 5000) == WAIT_OBJECT_0) break;
+    }
+    return 0;
+}
+
+static void StartNvmlTelemThread() {
+    if (g_nvmlAsync.csInit) return;
+    InitializeCriticalSection(&g_nvmlAsync.cs);
+    g_nvmlAsync.csInit = true;
+    g_nvmlAsync.stopEv = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (g_nvmlAsync.stopEv) {
+        g_nvmlAsync.thread = CreateThread(nullptr, 0, NvmlTelemThreadProc, nullptr, 0, nullptr);
+    }
+}
+
+static void StopNvmlTelemThread() {
+    if (!g_nvmlAsync.csInit) return;
+    if (g_nvmlAsync.stopEv) SetEvent(g_nvmlAsync.stopEv);
+    if (g_nvmlAsync.thread) {
+        WaitForSingleObject(g_nvmlAsync.thread, 2000);
+        CloseHandle(g_nvmlAsync.thread);
+        g_nvmlAsync.thread = nullptr;
+    }
+    if (g_nvmlAsync.stopEv) { CloseHandle(g_nvmlAsync.stopEv); g_nvmlAsync.stopEv = nullptr; }
+    DeleteCriticalSection(&g_nvmlAsync.cs);
+    g_nvmlAsync.csInit = false;
+}
 
 static bool SafeCallDlssgInit(
     PFN_Init_Ext pFgInit, PFN_Populate pFgPop,
@@ -1473,7 +1677,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
 
     Log("Process B v2 (3-Queue Dual-DMA Async DLSS 5 + MFG 2x/3x/4x Worker) starting...");
     LoadConfig();
+    InitWorkerAsyncLog();
     if (g_nvml.Init(g_cfg.workerGpuSubsys, g_cfg.workerGpuBus)) {
+        StartNvmlTelemThread();
         Log("NVML telemetry ready: GAME=%s (bus=%u subsys=0x%08X) | DLSS=%s (bus=%u subsys=0x%08X)",
             g_nvml.gameName, g_nvml.gameBus, g_nvml.gameSubsys,
             g_nvml.dlssName, g_nvml.dlssBus, g_nvml.dlssSubsys);
@@ -1589,9 +1795,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     }
 
     BOOL allowTearing = FALSE;
-    if (!g_cfg.vsync) {
-        fac->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing));
-    }
+    fac->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing));
     DXGI_SWAP_CHAIN_DESC1 scd = {};
     scd.Width = outW; scd.Height = outH;
     scd.Format = outFmt;
@@ -1600,7 +1804,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     scd.BufferCount = kScBufs;
     scd.Scaling = DXGI_SCALING_STRETCH;
     scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    scd.Flags = ((!g_cfg.vsync && allowTearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0) | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    scd.Flags = (allowTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0) | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
     IDXGISwapChain1* sc1 = nullptr;
     IDXGISwapChain3* swapChain = nullptr;
@@ -1892,7 +2096,34 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         ID3D12Resource* up = nullptr;
         if (g_pres.texSeam && SUCCEEDED(dev->CreateCommittedResource(&uhp, D3D12_HEAP_FLAG_NONE, &urd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&up)))) {
             void* ptr = nullptr;
-            if (SUCCEEDED(up->Map(0, nullptr, &ptr))) { memset(ptr, 0xFF, (size_t)seamBytes); up->Unmap(0, nullptr); }
+            if (SUCCEEDED(up->Map(0, nullptr, &ptr)) && ptr) {
+                uint8_t* base = (uint8_t*)ptr;
+                if (outFmt == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+                    uint16_t v = FloatToHalf(isHdr ? 2.5f : 1.0f);
+                    uint16_t a = FloatToHalf(1.0f);
+                    for (uint32_t y = 0; y < outH; ++y) {
+                        uint16_t* row = (uint16_t*)(base + (size_t)y * seamPitch);
+                        for (uint32_t x = 0; x < 4; ++x) {
+                            row[x * 4 + 0] = v;
+                            row[x * 4 + 1] = v;
+                            row[x * 4 + 2] = v;
+                            row[x * 4 + 3] = a;
+                        }
+                    }
+                } else if (outFmt == DXGI_FORMAT_R10G10B10A2_UNORM) {
+                    uint32_t c = isHdr ? LinearToPq10(0.025f) : 1023u;
+                    uint32_t px = c | (c << 10) | (c << 20) | (3u << 30);
+                    for (uint32_t y = 0; y < outH; ++y) {
+                        uint32_t* row = (uint32_t*)(base + (size_t)y * seamPitch);
+                        for (uint32_t x = 0; x < 4; ++x) {
+                            row[x] = px;
+                        }
+                    }
+                } else {
+                    memset(ptr, 0xFF, (size_t)seamBytes);
+                }
+                up->Unmap(0, nullptr);
+            }
             allocs[0]->Reset(); cl->Reset(allocs[0], nullptr);
             D3D12_TEXTURE_COPY_LOCATION dloc = { g_pres.texSeam, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
             D3D12_TEXTURE_COPY_LOCATION sloc = {}; sloc.pResource = up; sloc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -1943,6 +2174,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     float identity[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
 
     bool isShown = false;
+    bool overlayShown = false;
+    RECT lastRect = {};
     bool wasActive = false;
     bool lastFrameHad3D = false;
     int  no3dStreak = 0;
@@ -1954,6 +2187,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     uint64_t statFrames = 0, statWithDepth = 0, statWithMVec = 0, statWithJitter = 0, statSkipped = 0, statFgErrors = 0;
     uint32_t lastReloadSeq = shm->live.reloadSeq;
     double emaIntervalMs = 21.4;
+    bool hasFirstEmaInterval = false;
     LARGE_INTEGER freq = {}, lastStatTick = {}, lastSyncTick = {}, lastFrameTick = {}, lastOsdTick = {};
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&lastStatTick);
@@ -2026,6 +2260,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                     viewToClip[5] = focal;
                     clipToView[0] = aspect / focal;
                     clipToView[5] = 1.0f / focal;
+                }
+                if (g_cfg.depthInverted != oldDepthInv && fgHandle && pFgRel) {
+                    WaitGpuQueue(queue, &queueCs, fgReadyFence, localEv, fgFenceVal);
+                    pFgRel(fgHandle);
+                    fgHandle = nullptr;
+                    fgCreatedIntW = 0;
+                    fgCreatedIntH = 0;
                 }
                 if (g_cfg.preset != oldPreset ||
                     g_cfg.nrPasses != oldNrPasses ||
@@ -2147,6 +2388,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 wasActive = true;
                 lastFrameTick.QuadPart = 0;
                 lastPublishQpc = 0;
+                hasFirstEmaInterval = false;
                 emaIntervalMs = (shm->targetProducerFps > 10.0f) ? (1000.0 / (double)shm->targetProducerFps) : 21.4;
                 g_forceResetNext = true;
                 Log("Bridge ACTIVE (armed=1 fg=%d pacing=%.2f fps)", gameFg ? 1 : 0, shm->targetProducerFps);
@@ -2154,6 +2396,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 wasActive = false;
                 lastFrameTick.QuadPart = 0;
                 lastPublishQpc = 0;
+                hasFirstEmaInterval = false;
                 g_forceResetNext = true;
                 Log("Bridge PAUSED (zero GPU/PCIe burn: armed=%d vis=%d gameFg=%d)",
                     g_armed.load() ? 1 : 0, g_overlayVisible.load() ? 1 : 0, gameFg ? 1 : 0);
@@ -2183,20 +2426,41 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                         }
                     }
                 }
-                if (!isShown) ShowWindow(overlayHwnd, SW_SHOWNOACTIVATE);
-                SetWindowPos(overlayHwnd, HWND_TOPMOST,
-                    targetRect.left, targetRect.top,
-                    targetRect.right - targetRect.left, targetRect.bottom - targetRect.top,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                if (!isShown) {
-                    isShown = true;
-                    Log("Overlay SHOWN: rect=(%ld,%ld,%ldx%ld) fgPid=%lu",
-                        targetRect.left, targetRect.top,
-                        targetRect.right - targetRect.left, targetRect.bottom - targetRect.top, fgPid);
+                bool rectChanged = !EqualRect(&targetRect, &lastRect);
+                bool obscured = false;
+                if (overlayShown) {
+                    for (HWND prev = GetWindow(overlayHwnd, GW_HWNDPREV); prev != nullptr; prev = GetWindow(prev, GW_HWNDPREV)) {
+                        if (!IsWindowVisible(prev)) continue;
+                        RECT pr = {};
+                        if (GetWindowRect(prev, &pr) && !IsRectEmpty(&pr)) {
+                            RECT inter = {};
+                            if (IntersectRect(&inter, &pr, &targetRect)) {
+                                obscured = true;
+                                break;
+                            }
+                        }
+                    }
                 }
-            } else if (!wantShow && isShown) {
+                if (!overlayShown || rectChanged || obscured) {
+                    if (!overlayShown) ShowWindow(overlayHwnd, SW_SHOWNOACTIVATE);
+                    SetWindowPos(overlayHwnd, HWND_TOPMOST,
+                        targetRect.left, targetRect.top,
+                        targetRect.right - targetRect.left, targetRect.bottom - targetRect.top,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    lastRect = targetRect;
+                    if (!overlayShown) {
+                        overlayShown = true;
+                        isShown = true;
+                        Log("Overlay SHOWN: rect=(%ld,%ld,%ldx%ld) fgPid=%lu",
+                            targetRect.left, targetRect.top,
+                            targetRect.right - targetRect.left, targetRect.bottom - targetRect.top, fgPid);
+                    }
+                }
+            } else if (!wantShow && overlayShown) {
                 ShowWindow(overlayHwnd, SW_HIDE);
+                overlayShown = false;
                 isShown = false;
+                SetRectEmpty(&lastRect);
                 Log("Overlay HIDDEN: armed=%d vis=%d gameFg=%d", g_armed.load() ? 1 : 0, g_overlayVisible.load() ? 1 : 0, gameFg ? 1 : 0);
             }
 
@@ -2380,27 +2644,44 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 curMvW = curMvH = curMvFmt = 0;
 
                 uint32_t oldW = outW, oldH = outH;
-                if (meta.colorWidth >= 640 && meta.colorHeight >= 360) {
-                    outW = meta.colorWidth;
-                    outH = meta.colorHeight;
+                DXGI_FORMAT oldFmt = outFmt;
+                bool oldIsHdr = isHdr;
+                DXGI_COLOR_SPACE_TYPE oldOutputCs = curOutputCs;
+
+                uint32_t newW = (meta.colorWidth >= 640 && meta.colorHeight >= 360) ? meta.colorWidth : outW;
+                uint32_t newH = (meta.colorWidth >= 640 && meta.colorHeight >= 360) ? meta.colorHeight : outH;
+                UINT scFlags = (allowTearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0)
+                             | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+                HRESULT rhr = swapChain->ResizeBuffers(kScBufs, newW, newH, newOutFmt, scFlags);
+                if (SUCCEEDED(rhr)) {
+                    outW = newW;
+                    outH = newH;
+                    outFmt = newOutFmt;
+                    isHdr = newIsHdr;
+                    curOutputCs = targetCs;
+                    swapChain->SetColorSpace1(curOutputCs);
+                } else {
+                    Log("ERROR: Dynamic Output ResizeBuffers failed (%ux%u fmt=%u -> %ux%u fmt=%u hr=0x%08X), rolling back",
+                        oldW, oldH, (unsigned)oldFmt, newW, newH, (unsigned)newOutFmt, (unsigned)rhr);
+                    outW = oldW;
+                    outH = oldH;
+                    outFmt = oldFmt;
+                    isHdr = oldIsHdr;
+                    curOutputCs = oldOutputCs;
                 }
-                outFmt = newOutFmt;
-                isHdr = newIsHdr;
-                curOutputCs = targetCs;
                 shm->live.isHdr = isHdr ? 1u : 0u;
                 g_pres.outW = outW;
                 g_pres.outH = outH;
                 g_pres.outFmt = outFmt;
                 g_pres.isHdr = isHdr;
 
-                UINT scFlags = ((!g_cfg.vsync && allowTearing) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0)
-                             | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-                HRESULT rhr = swapChain->ResizeBuffers(kScBufs, outW, outH, outFmt, scFlags);
-                if (SUCCEEDED(rhr)) {
-                    swapChain->SetColorSpace1(curOutputCs);
-                }
                 allocOutputTextures();
-                buildNrFeature();
+                if (!buildNrFeature()) {
+                    Log("ERROR: buildNrFeature failed during Dynamic Output Resize (%ux%u)", outW, outH);
+                    g_pres.pauseReq.store(false);
+                    g_quit.store(true);
+                    break;
+                }
 
                 aspect = (float)outW / (float)outH;
                 viewToClip[0] = focal / aspect;
@@ -2468,6 +2749,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             Log("Allocated Worker GPU MVec ring (x%u): %ux%u fmt=%u", kFgSets, curMvW, curMvH, curMvFmt);
             ensureFgFeature(curMvW, curMvH);
         }
+        if (meta.hasMVec && fgAvailable && fgHealthy && !fgHandle && curMvW > 0 && curMvH > 0) {
+            ensureFgFeature(curMvW, curMvH);
+        }
 
         // Find a free ring set not held by the presenter
         uint32_t s = setCursor % kFgSets;
@@ -2498,15 +2782,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         LARGE_INTEGER frameNow;
         QueryPerformanceCounter(&frameNow);
         // Measure emaIntervalMs from Process A's true publishQpc delta (decoupled from Worker/Presenter waits!)
+        double dt = 0.0;
+        bool hasDt = false;
         if (meta.publishQpc > 0 && lastPublishQpc > 0 && meta.publishQpc > lastPublishQpc) {
             uint64_t fSteps = (lastConsumedFid > 0 && latestFid > lastConsumedFid) ? (latestFid - lastConsumedFid) : 1;
-            double dt = ((double)(meta.publishQpc - lastPublishQpc) * 1000.0 / (double)freq.QuadPart) / (double)fSteps;
-            if (dt >= 5.0 && dt <= 60.0) {
-                emaIntervalMs = emaIntervalMs * 0.85 + dt * 0.15;
-            }
+            dt = ((double)(meta.publishQpc - lastPublishQpc) * 1000.0 / (double)freq.QuadPart) / (double)fSteps;
+            hasDt = true;
         } else if (lastFrameTick.QuadPart > 0) {
-            double dt = (double)(frameNow.QuadPart - lastFrameTick.QuadPart) * 1000.0 / (double)freq.QuadPart;
-            if (dt >= 5.0 && dt <= 60.0) {
+            dt = (double)(frameNow.QuadPart - lastFrameTick.QuadPart) * 1000.0 / (double)freq.QuadPart;
+            hasDt = true;
+        }
+        if (hasDt && dt >= 1.0 && dt <= 125.0) {
+            if (!hasFirstEmaInterval) {
+                emaIntervalMs = dt;
+                hasFirstEmaInterval = true;
+            } else {
                 emaIntervalMs = emaIntervalMs * 0.85 + dt * 0.15;
             }
         }
@@ -2818,9 +3108,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 dPct, mPct, jPct,
                 (unsigned long long)statFgErrors, g_cfg.preset,
                 (g_cfg.nrPasses >= 2 && nrHandle2 != nullptr) ? 2 : 1, g_fgMultiLive.load());
-            {
+            if (g_nvmlAsync.csInit) {
                 char telemBuf[512] = {};
-                if (g_nvml.FormatTelemetry(telemBuf, sizeof(telemBuf))) Log("%s", telemBuf);
+                bool hasTelem = false;
+                EnterCriticalSection(&g_nvmlAsync.cs);
+                if (g_nvmlAsync.valid && g_nvmlAsync.cached[0]) {
+                    strncpy_s(telemBuf, g_nvmlAsync.cached, _TRUNCATE);
+                    hasTelem = true;
+                }
+                LeaveCriticalSection(&g_nvmlAsync.cs);
+                if (hasTelem) Log("%s", telemBuf);
             }
             statFrames = statWithDepth = statWithMVec = statWithJitter = statSkipped = 0;
             lastStatTick = frameNow;
@@ -2828,10 +3125,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     }
 
     RtssReleaseOsd();
-    g_nvml.Shutdown();
     shm->bridgeActive = 0;
     shm->targetProducerFps = 0.0f;
     g_quit = true;
+    StopNvmlTelemThread();
+    g_nvml.Shutdown();
     SetEvent(g_pres.jobEv);
     if (hPresThread) { WaitForSingleObject(hPresThread, 3000); CloseHandle(hPresThread); }
     if (g_pres.presEv) { CloseHandle(g_pres.presEv); g_pres.presEv = nullptr; }
@@ -2851,5 +3149,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     if (hProducerProc) CloseHandle(hProducerProc);
     if (g_toastCsInit) { DeleteCriticalSection(&g_toastCs); g_toastCsInit = false; }
     Log("Process B v2 exited cleanly.");
+    StopWorkerAsyncLog();
     return 0;
 }

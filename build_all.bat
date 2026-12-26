@@ -88,7 +88,6 @@ if errorlevel 1 (
 )
 if not exist "dist" mkdir "dist"
 if not exist "dist\core" mkdir "dist\core"
-if not exist "dist\presets" mkdir "dist\presets"
 if errorlevel 1 (
     echo [ERROR] Failed to create dist\ subdirectories.
     popd >nul 2>&1
@@ -134,14 +133,6 @@ echo [5/5] Building dist\core\nvngx.dll_xproc_worker.exe ...
 cl /nologo /O2 /EHsc /MT src\core\xproc_worker.cpp /Fe:dist\core\nvngx.dll_xproc_worker.exe /Fo:obj\xproc_worker.obj /link /SUBSYSTEM:WINDOWS
 if errorlevel 1 (
     echo [ERROR] Failed to build dist\core\nvngx.dll_xproc_worker.exe.
-    popd >nul 2>&1
-    exit /b 1
-)
-
-echo [COPY] Copying RTSS overlay preset to dist\presets\classic_dual_gpu.ovl ...
-copy /Y "presets\rtss\classic_dual_gpu.ovl" "dist\presets\classic_dual_gpu.ovl" >nul
-if errorlevel 1 (
-    echo [ERROR] Failed to copy presets\rtss\classic_dual_gpu.ovl.
     popd >nul 2>&1
     exit /b 1
 )

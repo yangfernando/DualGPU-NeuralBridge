@@ -26,7 +26,7 @@
 - **3-Queue Concurrent Worker & Low-Latency Sync**: Dedicated Async COPY DMA pull queue, Tensor Core 4K **DLSS 5** (`Full-FP8` / `Light-FP8`) + **2x / 3x / 4x MFG** compute queue, and high-priority presentation queue (`Vsync=0` default for G-Sync / VRR to eliminate `2x FG` beat judder, or `Vsync=1` with `ALLOW_TEARING` disabled for tear-free fixed-refresh output). Plus `LowLatencyMode` (`0=Off` / `1=Reflex JIT` / `2=Ultra 0-Queue`) pacing on the Game GPU.
 - **Universal D3D12 + DLSS Compatibility (Streamline 2.x / Native NGX)**: Automatically resolves nested game binary subfolders (such as `bin\x64` or `Binaries\Win64`) from the game root, inspects the target EXE's import table to automatically deploy `version.dll` or `xinput1_4.dll` as the transparent proxy, and supports both `Legacy` and `Enhanced` D3D12 resource barriers.
 - **Identical-GPU Safe Selection**: Resolves adapters via `WorkerGpuLuidLow` → `SubSysId` → Display Output while excluding `gameGpuLuidLow`, preventing dual identical-model GPUs (e.g., dual RTX 5090) from colliding on the same adapter.
-- **50ms Live Hot-Reload & Dark Glass Dashboard**: Native Win32 + statically linked WebView2 single-file controller (`DualGPU-Bridge.exe`) with bilingual UI (`中文 / EN`), NVML dual-GPU telemetry, 1-click deployment & clean uninstall, diagnostics ZIP export, and an RTSS Dual-GPU Glass HUD preset.
+- **50ms Live Hot-Reload & Dark Glass Dashboard**: Native Win32 + statically linked WebView2 single-file controller (`DualGPU-Bridge.exe`) with bilingual UI (`中文 / EN`), NVML dual-GPU telemetry, 1-click deployment & clean uninstall, and diagnostics ZIP export.
 
 ### Architecture
 
@@ -129,7 +129,6 @@ Clean artifacts are emitted to `dist\`:
 - `dist\core\nvngx.dll_xproc_worker.exe` — Process B worker executable
 - `dist\core\xproc_proxy_version.dll` — Process A `version.dll` proxy (auto-selected for Streamline 2.x / AAA D3D12 games like Cyberpunk 2077 that do not import `xinput1_4.dll`)
 - `dist\core\xproc_proxy_xinput.dll` — Process A XInput 1.4 proxy (deployed as `xinput1_4.dll` for D3D12 games importing XInput 1.4)
-- `dist\presets\classic_dual_gpu.ovl` — RTSS Dual-GPU Glass HUD overlay preset
 
 ### Acknowledgments & References
 
@@ -147,7 +146,7 @@ Clean artifacts are emitted to `dist\`:
 - **三队列并发 Worker 与低延迟同步**：副卡独立运行 `Async COPY DMA` 拉取队列、Tensor Core 4K **DLSS 5**（`Full-FP8` / `Light-FP8`）+ **2x / 3x / 4x MFG** 推理队列，以及高优先级呈递队列（G-Sync / VRR 显示器默认推荐 `Vsync=0` 避免 `2x FG` 拍频抖动；无 VRR 时开启 `Vsync=1` 禁用 `ALLOW_TEARING` 实现零撕裂）。配合主卡 `LowLatencyMode`（`0=Off / 1=Reflex JIT / 2=Ultra 0-Queue`）低延迟限流。
 - **通用 D3D12 + DLSS 游戏全兼容（Streamline 2.x / 原生 NGX）**：支持从游戏根目录自动定位 `bin\x64` / `Binaries\Win64` 等主程序子目录，根据目标 EXE 导入表自动部署 `version.dll` 或 `xinput1_4.dll` 透明代理，同时支持 `Legacy` 与 `Enhanced` 资源屏障模式。
 - **同型号双卡防撞车选卡**：按 `WorkerGpuLuidLow` → `SubSysId` → 主显示器输出逐级匹配副卡并排除 `gameGpuLuidLow`，即使两张显卡同型号（如双 RTX 5090）也能精准分工。
-- **50ms 实时热重载与暗色玻璃仪表盘**：原生 Win32 + 静态链接 WebView2 单文件控制端（`DualGPU-Bridge.exe`），支持中英实时切换、NVML 双卡实时遥测、一键部署与无痕卸载还原、诊断 ZIP 一键导出以及 RTSS 双卡玻璃 HUD 预设安装。
+- **50ms 实时热重载与暗色玻璃仪表盘**：原生 Win32 + 静态链接 WebView2 单文件控制端（`DualGPU-Bridge.exe`），支持中英实时切换、NVML 双卡实时遥测、一键部署与无痕卸载还原以及诊断 ZIP 一键导出。
 
 ### 跨进程数据流架构
 
@@ -250,7 +249,6 @@ build_all.bat
 - `dist\core\nvngx.dll_xproc_worker.exe` — Process B 通用化 Worker
 - `dist\core\xproc_proxy_version.dll` — Process A `version.dll` 代理（为 Cyberpunk 2077 等 Streamline 2.x / 不直接导入 XInput 的 3A D3D12 游戏自动选用）
 - `dist\core\xproc_proxy_xinput.dll` — Process A XInput 1.4 代理（部署为 `xinput1_4.dll`，用于直接导入 XInput 1.4 的 D3D12 游戏）
-- `dist\presets\classic_dual_gpu.ovl` — RTSS 双卡暗色玻璃 HUD 预设
 
 ### 致谢与参考
 
