@@ -55,6 +55,16 @@ Measured with the built-in Cyberpunk 2077 (v2.51) benchmark on **Dual RTX 5090 +
 - Running 4K **Full-FP8** on a single RTX 5090 drops native performance by **-40.1%** (`79.30 → 47.53 fps`) and drags 2x FG down to `92.75 fps` (~46.4 base fps).
 - Offloading 4K **Full-FP8 + 2x FG** to the secondary RTX 5090 delivers **+46.2% higher output FPS** (`~135.6` vs `92.75 fps`) and **+21.5 higher base FPS**, virtually matching single-GPU 2x FG *without* DLSS 5 (`138.39 fps`).
 
+### Tested & Verified Games
+
+| Game | Status | Notes |
+| :--- | :---: | :--- |
+| **Cyberpunk 2077** | ✅ Verified | `DLSS 5 + 2x/3x/4x MFG` (4K Path Tracing tested) |
+| **Black Myth: Wukong** | ✅ Verified | `DLSS 5 + 2x/3x/4x MFG` (use `nvngx_dlssg.dll v310.9+`) |
+| **Phantom Blade Zero** | ✅ Verified | `DLSS 5 + MFG` |
+| **Control Resonant** | ✅ Verified | `DLSS 5 + MFG` |
+| **Darner v2026.12.25.01** | ✅ Verified | `DLSS 5 + MFG` (targets the `native\` D3D12 binary folder) |
+
 ### Hardware & Software Requirements
 
 - **OS & Runtime**: Windows 10 / Windows 11 64-bit (Windows 11 with **Hardware-Accelerated GPU Scheduling / HAGS** recommended) and Microsoft Edge WebView2 Runtime (pre-installed on Windows 11).
@@ -165,6 +175,16 @@ flowchart LR
 
 - 单卡 RTX 5090 开启 4K **Full-FP8** 后，原生帧率直接下降 **-40.1%**（`79.30 → 47.53 fps`），叠加 2x FG 也仅 `92.75 fps`（底帧跌至 ~46.4 fps）。
 - 通过 **DualGPU-NeuralBridge** 将 4K **Full-FP8 + 2x FG** 卸载至副卡 RTX 5090，输出帧率大幅领先单卡 **+46.2%**（`~135.6` vs `92.75 fps`），真实底帧高出 **+21.5 fps**，几乎追平单卡**不开 DLSS 5** 时的 `138.39 fps`。
+
+### 已测试通过的游戏
+
+| 游戏 | 状态 | 备注 |
+| :--- | :---: | :--- |
+| **赛博朋克 2077（Cyberpunk 2077）** | ✅ 已通过 | `DLSS 5 + 2x/3x/4x MFG`（4K 路径追踪实测通过） |
+| **黑神话：悟空（Black Myth: Wukong）** | ✅ 已通过 | `DLSS 5 + 2x/3x/4x MFG`（建议使用 `nvngx_dlssg.dll v310.9+`） |
+| **影之刃零（Phantom Blade Zero）** | ✅ 已通过 | `DLSS 5 + MFG` |
+| **控制：共振（Control Resonant）** | ✅ 已通过 | `DLSS 5 + MFG` |
+| **Darner v2026.12.25.01** | ✅ 已通过 | `DLSS 5 + MFG`（部署至 `native\` D3D12 主程序子目录） |
 
 ### 硬件与软件要求
 
