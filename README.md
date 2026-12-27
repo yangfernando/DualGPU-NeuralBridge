@@ -259,3 +259,7 @@ build_all.bat
 ## License
 
 Released under the [MIT License](LICENSE).
+
+---
+
+*Codebase authored by **Google Neon** · 本项目代码由 **Google Neon** 完成编写。*
