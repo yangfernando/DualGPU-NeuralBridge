@@ -156,6 +156,8 @@ static PFN_CreateDXGIFactory2 g_real_CreateDXGIFactory2 = nullptr;
 
 static CRITICAL_SECTION g_cs;
 static bool g_csInit = false;
+static CRITICAL_SECTION g_capCs;
+static bool g_capCsInit = false;
 static bool g_isTarget = false;
 static bool g_useEnhancedBarriers = false;
 static int  g_iatPatchedCount = 0;
@@ -173,6 +175,9 @@ static PFN_ResizeBuffers          g_origResizeBuffers = nullptr;
 static PFN_SetColorSpace1         g_origSetColorSpace1 = nullptr;
 static PFN_ResizeBuffers1         g_origResizeBuffers1 = nullptr;
 static PFN_ExecuteCommandLists    g_origExecuteCommandLists = nullptr;
+static PFN_ExecuteCommandLists    g_origRawExecuteCommandLists = nullptr;
+static bool g_rawExecChecked = false;
+static bool g_rawExecHooked = false;
 static PFN_LoadLibraryExW         g_origLoadLibraryExW = nullptr;
 static bool g_loadLibHooked = false;
 static PFN_NGX_EvaluateFeature    g_origNgxEval = nullptr;
@@ -203,6 +208,9 @@ static ID3D12Fence*                g_dirReadyFence = nullptr;
 static HANDLE                      g_dirReadyEv = nullptr;
 static ID3D12Fence*                g_dmaDoneFence = nullptr;
 static HANDLE                      g_dmaDoneEv = nullptr;
+static ID3D12Fence*                g_capDoneFence = nullptr;
+static HANDLE                      g_capDmaEv = nullptr;
+static HANDLE                      g_capWaitEv = nullptr;
 static ID3D12Fence*                g_auxReadyFence = nullptr;
 static ID3D12Fence*                g_auxDmaDoneFence = nullptr;
 static HANDLE                      g_auxDmaDoneEv = nullptr;
@@ -215,26 +223,41 @@ static ID3D12GraphicsCommandList*  g_dmaCl = nullptr;
 static ID3D12CommandAllocator*     g_auxDmaAlloc[kRingSlots] = {};
 static ID3D12GraphicsCommandList*  g_auxDmaCl = nullptr;
 
+static constexpr uint32_t          kCapSlots = 4;
 static ID3D12Resource*             g_stgColor[kRingSlots] = {};
 static uint32_t                    g_stgColW = 0, g_stgColH = 0;
 static DXGI_FORMAT                 g_stgColFmt = DXGI_FORMAT_UNKNOWN;
 
-static ID3D12Resource*             g_stgDepth[kRingSlots] = {};
+static ID3D12Resource*             g_stgDepth[kCapSlots] = {};
 static uint32_t                    g_stgDepthW = 0, g_stgDepthH = 0;
 static DXGI_FORMAT                 g_stgDepthFmt = DXGI_FORMAT_UNKNOWN;
 
-static ID3D12Resource*             g_stgMVec[kRingSlots] = {};
+static ID3D12Resource*             g_stgMVec[kCapSlots] = {};
 static uint32_t                    g_stgMvW = 0, g_stgMvH = 0;
 static DXGI_FORMAT                 g_stgMvFmt = DXGI_FORMAT_UNKNOWN;
 
 static uint64_t                    g_slotDirVal[kRingSlots] = {};
 static uint64_t                    g_slotDmaVal[kRingSlots] = {};
 static uint64_t                    g_slotAuxDmaVal[kRingSlots] = {};
+static uint64_t                    g_capSeq = 0;
+static uint64_t                    g_capDoneSeq = 0;
+static uint64_t                    g_capSlotDmaVal[kCapSlots] = {};
 static uint64_t                    g_auxSeq = 0;
 static uint64_t                    g_earlyAuxDmaCount = 0;
 static uint64_t                    g_totalAuxCapCount = 0;
 static uint64_t                    g_capDupSkipCount = 0;
+static uint64_t                    g_capBusySkipCount = 0;
+static uint64_t                    g_capStaleDropCount = 0;
+static uint64_t                    g_capDropFlushCount = 0;
+static uint64_t                    g_capUnsubSkipCount = 0;
+static uint64_t                    g_capCrossQueueCount = 0;
 static uint64_t                    g_dropBusyCount = 0;
+static uint64_t                    g_dirLagSum = 0;
+static uint64_t                    g_capLagSum = 0;
+static uint64_t                    g_dmaLagSum = 0;
+static uint64_t                    g_lagSamples = 0;
+static bool                        g_forceResetAfterDrop = false;
+static bool                        g_wasBridgeActive = false;
 static int                         g_earlyAuxDma = 0;
 
 static HANDLE                      g_hShm = nullptr;
@@ -262,7 +285,14 @@ static double                      g_reflexJitSumMs = 0.0;
 static double                      g_reflexMaxWaitMs = 0.0;
 
 struct PendingNgxCapture {
-    uint64_t frameId;
+    uint64_t seq;
+    uint64_t gpuDoneVal;
+    LONGLONG submitQpc;
+    uint32_t capSlot;
+    uint32_t auxSlotIdx;
+    bool     valid;
+    bool     submitted;
+    bool     sameQueue;
     uint32_t hasDepth;
     uint32_t depthW, depthH, depthFmt, depthPitch;
     uint32_t hasMVec;
@@ -274,7 +304,7 @@ struct PendingNgxCapture {
     ID3D12CommandList* recordCl;
     bool     auxDmaDispatched;
 };
-static PendingNgxCapture g_pendingSlots[kRingSlots] = {};
+static PendingNgxCapture g_capRing[kCapSlots] = {};
 static bool g_loggedFirstNgx = false;
 static bool g_loggedFirstPresent = false;
 static thread_local bool g_inPresent = false;
@@ -448,35 +478,61 @@ static ID3D12Resource* CreateVramStagingTex(uint32_t w, uint32_t h, DXGI_FORMAT 
     return res;
 }
 
-static void WaitAllInFlight() {
-    uint64_t v = g_frameCounter;
-    if (v > 0) {
-        if (g_dirReadyFence && g_dirReadyFence->GetCompletedValue() < v) {
-            g_dirReadyFence->SetEventOnCompletion(v, g_dirReadyEv);
-            WaitForSingleObject(g_dirReadyEv, 1000);
+static bool WaitFenceTimeoutMs(ID3D12Fence* fence, uint64_t val, HANDLE ev, DWORD timeoutMs) {
+    if (!fence || val == 0 || fence->GetCompletedValue() >= val) return true;
+    if (!ev) return false;
+    ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    for (;;) {
+        if (fence->GetCompletedValue() >= val) return true;
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return (fence->GetCompletedValue() >= val);
+        DWORD remMs = (DWORD)(deadline - now);
+        if (remMs == 0) remMs = 1;
+        ResetEvent(ev);
+        if (FAILED(fence->SetEventOnCompletion(val, ev))) {
+            return (fence->GetCompletedValue() >= val);
         }
-        if (g_dmaDoneFence && g_dmaDoneFence->GetCompletedValue() < v) {
-            g_dmaDoneFence->SetEventOnCompletion(v, g_dmaDoneEv);
-            WaitForSingleObject(g_dmaDoneEv, 1000);
-        }
-    }
-    if (g_auxSeq > 0 && g_auxDmaDoneFence && g_auxDmaDoneFence->GetCompletedValue() < g_auxSeq) {
-        g_auxDmaDoneFence->SetEventOnCompletion(g_auxSeq, g_auxDmaDoneEv);
-        WaitForSingleObject(g_auxDmaDoneEv, 1000);
+        if (fence->GetCompletedValue() >= val) return true;
+        DWORD r = WaitForSingleObject(ev, remMs);
+        if (fence->GetCompletedValue() >= val) return true;
+        if (r == WAIT_TIMEOUT && timeoutMs <= 15) return false;
     }
 }
 
-static bool EnsureStagingRing(ID3D12Resource* ring[kRingSlots], uint32_t& curW, uint32_t& curH, DXGI_FORMAT& curFmt,
+static void WaitAllInFlight() {
+    uint64_t v = g_frameCounter;
+    if (v > 0) {
+        WaitFenceTimeoutMs(g_dirReadyFence, v, g_dirReadyEv, 1000);
+        WaitFenceTimeoutMs(g_dmaDoneFence, v, g_dmaDoneEv, 1000);
+    }
+    if (g_auxSeq > 0) {
+        WaitFenceTimeoutMs(g_auxDmaDoneFence, g_auxSeq, g_auxDmaDoneEv, 1000);
+    }
+    if (g_capDoneSeq > 0) {
+        WaitFenceTimeoutMs(g_capDoneFence, g_capDoneSeq, g_capWaitEv, 1000);
+    }
+    if (g_capCsInit) {
+        EnterCriticalSection(&g_capCs);
+        for (uint32_t i = 0; i < kCapSlots; ++i) {
+            g_capRing[i].valid = false;
+            g_capRing[i].submitted = false;
+            g_capSlotDmaVal[i] = 0;
+        }
+        LeaveCriticalSection(&g_capCs);
+    }
+}
+
+static bool EnsureStagingRing(ID3D12Resource** ring, uint32_t ringCount, uint32_t& curW, uint32_t& curH, DXGI_FORMAT& curFmt,
                               uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
     if (ring[0] && curW == w && curH == h && curFmt == fmt) return true;
     EnterCriticalSection(&g_cs);
     if (ring[0] && curW == w && curH == h && curFmt == fmt) { LeaveCriticalSection(&g_cs); return true; }
     WaitAllInFlight();
-    for (uint32_t i = 0; i < kRingSlots; ++i) {
+    for (uint32_t i = 0; i < ringCount; ++i) {
         if (ring[i]) { ring[i]->Release(); ring[i] = nullptr; }
     }
     bool ok = true;
-    for (uint32_t i = 0; i < kRingSlots; ++i) {
+    for (uint32_t i = 0; i < ringCount; ++i) {
         ring[i] = CreateVramStagingTex(w, h, fmt);
         if (!ring[i]) ok = false;
     }
@@ -629,6 +685,8 @@ static bool PatchVtable(void* obj, size_t index, void* hookFn, void** ppOrig) {
     return true;
 }
 
+static void EnsureRawQueueExecHook(ID3D12GraphicsCommandList* cl);
+
 static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter* params) {
     if (!g_ready || !g_shm || !g_shm->bridgeActive || !cl || !params || !g_sharedBuf) return;
 
@@ -637,6 +695,8 @@ static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter
     params->Get("MotionVectors", &pMVec);
     params->Get("Depth", &pDepth);
     if (!pMVec) return;
+
+    if (!g_rawExecChecked) EnsureRawQueueExecHook(cl);
 
     InterlockedIncrement(&g_shm->ngxEvalCount);
 
@@ -675,24 +735,31 @@ static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter
         mvIsFullRes = true;
     }
 
-    uint64_t nextFid = g_frameCounter + 1;
-    uint32_t slotIdx = (uint32_t)(nextFid % kRingSlots);
-    uint64_t dmaDone = g_dmaDoneFence ? g_dmaDoneFence->GetCompletedValue() : 0;
-    if (g_slotDmaVal[slotIdx] != 0 && dmaDone < g_slotDmaVal[slotIdx]) return;
-    if (g_slotAuxDmaVal[slotIdx] != 0 && g_auxDmaDoneFence &&
-        g_auxDmaDoneFence->GetCompletedValue() < g_slotAuxDmaVal[slotIdx]) {
+    EnterCriticalSection(&g_capCs);
+    for (uint32_t i = 0; i < kCapSlots; ++i) {
+        if (g_capRing[i].valid && !g_capRing[i].submitted && g_capRing[i].recordCl == cl) {
+            g_capDupSkipCount++;
+            LeaveCriticalSection(&g_capCs);
+            return;
+        }
+    }
+    uint64_t mySeq = ++g_capSeq;
+    uint32_t capSlot = (uint32_t)(mySeq % kCapSlots);
+    uint64_t needDma = g_capSlotDmaVal[capSlot];
+    LeaveCriticalSection(&g_capCs);
+
+    if (needDma != 0 && !WaitFenceTimeoutMs(g_dmaDoneFence, needDma, g_capDmaEv, 2)) {
+        EnterCriticalSection(&g_capCs);
+        g_capBusySkipCount++;
+        LeaveCriticalSection(&g_capCs);
         return;
     }
 
-    EnterCriticalSection(&g_cs);
-    bool alreadyCaptured = (g_pendingSlots[slotIdx].frameId == nextFid) &&
-                           (g_pendingSlots[slotIdx].hasDepth || g_pendingSlots[slotIdx].hasMVec);
-    if (alreadyCaptured) g_capDupSkipCount++;
-    LeaveCriticalSection(&g_cs);
-    if (alreadyCaptured) return;
-
     PendingNgxCapture cap = {};
-    cap.frameId = nextFid;
+    cap.seq = mySeq;
+    cap.capSlot = capSlot;
+    cap.valid = true;
+    cap.submitted = false;
     cap.mvScaleX = sx; cap.mvScaleY = sy;
     cap.reset = reset;
     cap.hasJitter = hasJit; cap.jitterX = jx; cap.jitterY = jy;
@@ -702,8 +769,9 @@ static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter
     ID3D12GraphicsCommandList7* cl7 = nullptr;
     if (g_useEnhancedBarriers) cl->QueryInterface(IID_PPV_ARGS(&cl7));
 
-    auto stageVramPlane = [&](const char* planeName, ID3D12Resource* src, ID3D12Resource* stgRing[kRingSlots],
+    auto stageVramPlane = [&](const char* planeName, ID3D12Resource** stgRing,
                               uint32_t& stgW, uint32_t& stgH, DXGI_FORMAT& stgFmt, uint64_t maxBytes,
+                              ID3D12Resource* src,
                               uint32_t reqW, uint32_t reqH, uint32_t reqBaseX, uint32_t reqBaseY,
                               uint32_t& outW, uint32_t& outH, uint32_t& outFmt, uint32_t& outPitch) -> bool {
         D3D12_RESOURCE_DESC d = src->GetDesc();
@@ -728,13 +796,13 @@ static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter
             return false;
         }
         if (!g_hasAsyncCopy) return false;
-        if (!EnsureStagingRing(stgRing, stgW, stgH, stgFmt, w, h, copyFmt)) return false;
+        if (!EnsureStagingRing(stgRing, kCapSlots, stgW, stgH, stgFmt, w, h, copyFmt)) return false;
 
-        ID3D12Resource* dst = stgRing[slotIdx];
+        ID3D12Resource* dst = stgRing[capSlot];
         if (g_useEnhancedBarriers && cl7) {
             D3D12_TEXTURE_BARRIER pre = MakeTexBarrier(
                 dst,
-                D3D12_BARRIER_SYNC_ALL,  D3D12_BARRIER_ACCESS_COMMON,    D3D12_BARRIER_LAYOUT_COMMON,
+                D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_LAYOUT_COMMON,
                 D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_DEST);
             D3D12_BARRIER_GROUP gPre = {};
             gPre.Type = D3D12_BARRIER_TYPE_TEXTURE; gPre.NumBarriers = 1; gPre.pTextureBarriers = &pre;
@@ -748,7 +816,7 @@ static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter
             D3D12_TEXTURE_BARRIER post = MakeTexBarrier(
                 dst,
                 D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST, D3D12_BARRIER_LAYOUT_COPY_DEST,
-                D3D12_BARRIER_SYNC_ALL,  D3D12_BARRIER_ACCESS_COMMON,    D3D12_BARRIER_LAYOUT_COMMON);
+                D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS, D3D12_BARRIER_LAYOUT_COMMON);
             D3D12_BARRIER_GROUP gPost = {};
             gPost.Type = D3D12_BARRIER_TYPE_TEXTURE; gPost.NumBarriers = 1; gPost.pTextureBarriers = &post;
             cl7->Barrier(1, &gPost);
@@ -785,21 +853,49 @@ static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter
     uint32_t depthTargetW = (pDepth && rw > 0 && rw <= (uint32_t)depthDesc.Width) ? rw : (uint32_t)depthDesc.Width;
     uint32_t depthTargetH = (pDepth && rh > 0 && rh <= depthDesc.Height) ? rh : depthDesc.Height;
 
-    if (stageVramPlane("MVec", pMVec, g_stgMVec, g_stgMvW, g_stgMvH, g_stgMvFmt, kMaxPlaneBytes,
+    if (g_useEnhancedBarriers && cl7 && g_hasAsyncCopy) {
+        D3D12_GLOBAL_BARRIER gbPre = {};
+        gbPre.SyncBefore   = D3D12_BARRIER_SYNC_ALL;
+        gbPre.SyncAfter    = D3D12_BARRIER_SYNC_COPY;
+        gbPre.AccessBefore = D3D12_BARRIER_ACCESS_NO_ACCESS;
+        gbPre.AccessAfter  = D3D12_BARRIER_ACCESS_NO_ACCESS;
+        D3D12_BARRIER_GROUP gPre = {};
+        gPre.Type = D3D12_BARRIER_TYPE_GLOBAL;
+        gPre.NumBarriers = 1;
+        gPre.pGlobalBarriers = &gbPre;
+        cl7->Barrier(1, &gPre);
+    }
+
+    if (stageVramPlane("MVec", g_stgMVec, g_stgMvW, g_stgMvH, g_stgMvFmt, kMaxPlaneBytes, pMVec,
                        mvTargetW, mvTargetH, mvBaseX, mvBaseY,
                        cap.mvW, cap.mvH, cap.mvFmt, cap.mvPitch)) cap.hasMVec = 1;
-    if (pDepth && stageVramPlane("Depth", pDepth, g_stgDepth, g_stgDepthW, g_stgDepthH, g_stgDepthFmt, kMaxDepthBytes,
+    if (pDepth && stageVramPlane("Depth", g_stgDepth, g_stgDepthW, g_stgDepthH, g_stgDepthFmt, kMaxDepthBytes, pDepth,
                                  depthTargetW, depthTargetH, depthBaseX, depthBaseY,
                                  cap.depthW, cap.depthH, cap.depthFmt, cap.depthPitch)) cap.hasDepth = 1;
+
+    if (g_useEnhancedBarriers && cl7 && (cap.hasMVec || cap.hasDepth)) {
+        D3D12_GLOBAL_BARRIER gbPost = {};
+        gbPost.SyncBefore   = D3D12_BARRIER_SYNC_COPY;
+        gbPost.SyncAfter    = D3D12_BARRIER_SYNC_ALL;
+        gbPost.AccessBefore = D3D12_BARRIER_ACCESS_NO_ACCESS;
+        gbPost.AccessAfter  = D3D12_BARRIER_ACCESS_NO_ACCESS;
+        D3D12_BARRIER_GROUP gPost = {};
+        gPost.Type = D3D12_BARRIER_TYPE_GLOBAL;
+        gPost.NumBarriers = 1;
+        gPost.pGlobalBarriers = &gbPost;
+        cl7->Barrier(1, &gPost);
+    }
     if (cl7) cl7->Release();
 
-    EnterCriticalSection(&g_cs);
-    g_pendingSlots[slotIdx] = cap;
-    LeaveCriticalSection(&g_cs);
+    if (cap.hasMVec || cap.hasDepth) {
+        EnterCriticalSection(&g_capCs);
+        g_capRing[capSlot] = cap;
+        LeaveCriticalSection(&g_capCs);
+    }
     if (!g_loggedFirstNgx) {
         g_loggedFirstNgx = true;
-        Log("FIRST DLSS/RR CAPTURE (enhBarrier=%d asyncDMA=%d mvFullRes=%d flagsValid=%d flags=0x%X mvBase=(%u,%u)): MVec=%ux%u(raw=%ux%u fmt=%u->%u) Depth=%ux%u(raw=%ux%u fmt=%u->%u) scale=(%.3f,%.3f) jitter=%u(%.3f,%.3f) reset=%d",
-            g_useEnhancedBarriers ? 1 : 0, g_hasAsyncCopy ? 1 : 0,
+        Log("FIRST DLSS/RR CAPTURE (enhBarrier=%d asyncDMA=%d rawExecHook=%d mvFullRes=%d flagsValid=%d flags=0x%X mvBase=(%u,%u)): MVec=%ux%u(raw=%ux%u fmt=%u->%u) Depth=%ux%u(raw=%ux%u fmt=%u->%u) scale=(%.3f,%.3f) jitter=%u(%.3f,%.3f) reset=%d",
+            g_useEnhancedBarriers ? 1 : 0, g_hasAsyncCopy ? 1 : 0, g_rawExecHooked ? 1 : 0,
             mvIsFullRes ? 1 : 0, g_ngxCreateFlagsValid ? 1 : 0, (unsigned)g_ngxCreateFlags,
             mvBaseX, mvBaseY,
             cap.mvW, cap.mvH, (unsigned)mvDesc.Width, mvDesc.Height, (unsigned)mvDesc.Format, cap.mvFmt,
@@ -887,57 +983,96 @@ static void LaunchWorkerProcess() {
     }
 }
 
-static void WINAPI Hook_ExecuteCommandLists(
+static void OnQueueExecuteCommandLists(
     ID3D12CommandQueue* self, UINT NumCommandLists, ID3D12CommandList* const* ppCommandLists)
 {
-    g_origExecuteCommandLists(self, NumCommandLists, ppCommandLists);
-    if (self != g_queue || !g_ready || !g_hasAsyncCopy || !g_auxDmaCl || !g_shm || !g_shm->bridgeActive ||
+    if (self == g_copyQueue || !g_ready || !g_shm || !g_shm->bridgeActive ||
         NumCommandLists == 0 || !ppCommandLists) {
         return;
     }
+    if (NumCommandLists == 1 && ppCommandLists[0] == g_dirCl) {
+        return;
+    }
 
-    if (!TryEnterCriticalSection(&g_cs)) return;
-    uint64_t nextFid = g_frameCounter + 1;
-    uint32_t slotIdx = (uint32_t)(nextFid % kRingSlots);
-    PendingNgxCapture& cap = g_pendingSlots[slotIdx];
-    if (cap.frameId == nextFid && !cap.auxDmaDispatched && cap.recordCl != nullptr && (cap.hasDepth || cap.hasMVec)) {
+    int hitCapIdx = -1;
+    uint64_t hitSeq = 0;
+    EnterCriticalSection(&g_capCs);
+    for (uint32_t s = 0; s < kCapSlots; ++s) {
+        PendingNgxCapture& e = g_capRing[s];
+        if (!e.valid || e.submitted || e.recordCl == nullptr) continue;
         bool hitCl = false;
         for (UINT i = 0; i < NumCommandLists; ++i) {
-            if (ppCommandLists[i] == cap.recordCl) { hitCl = true; break; }
+            if (ppCommandLists[i] == e.recordCl) { hitCl = true; break; }
         }
         if (hitCl) {
-            bool prevColorDone = (g_slotDmaVal[slotIdx] == 0) ||
-                (g_dmaDoneFence && g_dmaDoneFence->GetCompletedValue() >= g_slotDmaVal[slotIdx]);
-            bool prevAuxDone = (g_slotAuxDmaVal[slotIdx] == 0) ||
-                (g_auxDmaDoneFence && g_auxDmaDoneFence->GetCompletedValue() >= g_slotAuxDmaVal[slotIdx]);
+            uint64_t doneVal = ++g_capDoneSeq;
+            if (g_capDoneFence) self->Signal(g_capDoneFence, doneVal);
+            e.gpuDoneVal = doneVal;
+            e.submitted = true;
+            e.sameQueue = (self == g_queue);
+            LARGE_INTEGER qpcNow = {};
+            QueryPerformanceCounter(&qpcNow);
+            e.submitQpc = qpcNow.QuadPart;
+            if (self != g_queue) g_capCrossQueueCount++;
+            hitCapIdx = (int)s;
+            hitSeq = e.seq;
+        }
+    }
+    LeaveCriticalSection(&g_capCs);
+
+    if (hitCapIdx >= 0 && g_earlyAuxDma != 0 && g_hasAsyncCopy && g_auxDmaCl && self == g_queue) {
+        if (!TryEnterCriticalSection(&g_cs)) return;
+        PendingNgxCapture localCap = {};
+        bool canEarly = false;
+        EnterCriticalSection(&g_capCs);
+        PendingNgxCapture& e = g_capRing[hitCapIdx];
+        if (e.valid && e.submitted && e.seq == hitSeq && !e.auxDmaDispatched && (e.hasDepth || e.hasMVec)) {
+            int otherSubmitted = 0;
+            for (uint32_t s = 0; s < kCapSlots; ++s) {
+                if ((int)s != hitCapIdx && g_capRing[s].valid && g_capRing[s].submitted) otherSubmitted++;
+            }
+            if (otherSubmitted == 0) {
+                localCap = e;
+                canEarly = true;
+            }
+        }
+        LeaveCriticalSection(&g_capCs);
+
+        if (canEarly) {
+            uint64_t nextFid = g_frameCounter + 1;
+            uint32_t auxSlotIdx = (uint32_t)(nextFid % kRingSlots);
+            bool prevColorDone = (g_slotDmaVal[auxSlotIdx] == 0) ||
+                (g_dmaDoneFence && g_dmaDoneFence->GetCompletedValue() >= g_slotDmaVal[auxSlotIdx]);
+            bool prevAuxDone = (g_slotAuxDmaVal[auxSlotIdx] == 0) ||
+                (g_auxDmaDoneFence && g_auxDmaDoneFence->GetCompletedValue() >= g_slotAuxDmaVal[auxSlotIdx]);
             bool slotConsumed = (nextFid <= kRingSlots) || (g_shm->consumedFrameId == 0) ||
                 (g_shm->consumedFrameId + kRingSlots > nextFid);
-            bool depthReady = !cap.hasDepth || (g_stgDepth[slotIdx] && cap.depthW == g_stgDepthW && cap.depthH == g_stgDepthH);
-            bool mvecReady  = !cap.hasMVec  || (g_stgMVec[slotIdx]  && cap.mvW == g_stgMvW       && cap.mvH == g_stgMvH);
+            bool depthReady = !localCap.hasDepth || (g_stgDepth[localCap.capSlot] && localCap.depthW == g_stgDepthW && localCap.depthH == g_stgDepthH);
+            bool mvecReady  = !localCap.hasMVec  || (g_stgMVec[localCap.capSlot]  && localCap.mvW == g_stgMvW       && localCap.mvH == g_stgMvH);
 
             if (prevColorDone && prevAuxDone && slotConsumed && depthReady && mvecReady) {
                 uint64_t auxVal = ++g_auxSeq;
-                uint64_t slotBase = (uint64_t)slotIdx * kSlotStride;
+                uint64_t slotBase = (uint64_t)auxSlotIdx * kSlotStride;
                 g_queue->Signal(g_auxReadyFence, auxVal);
 
-                g_auxDmaAlloc[slotIdx]->Reset();
-                g_auxDmaCl->Reset(g_auxDmaAlloc[slotIdx], nullptr);
-                if (cap.hasDepth) {
+                g_auxDmaAlloc[auxSlotIdx]->Reset();
+                g_auxDmaCl->Reset(g_auxDmaAlloc[auxSlotIdx], nullptr);
+                if (localCap.hasDepth) {
                     D3D12_TEXTURE_COPY_LOCATION dst = {};
                     dst.pResource = g_sharedBuf;
                     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
                     dst.PlacedFootprint.Offset = slotBase + kDepthOff;
-                    dst.PlacedFootprint.Footprint = { (DXGI_FORMAT)cap.depthFmt, cap.depthW, cap.depthH, 1, cap.depthPitch };
-                    D3D12_TEXTURE_COPY_LOCATION src = { g_stgDepth[slotIdx], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
+                    dst.PlacedFootprint.Footprint = { (DXGI_FORMAT)localCap.depthFmt, localCap.depthW, localCap.depthH, 1, localCap.depthPitch };
+                    D3D12_TEXTURE_COPY_LOCATION src = { g_stgDepth[localCap.capSlot], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
                     g_auxDmaCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
                 }
-                if (cap.hasMVec) {
+                if (localCap.hasMVec) {
                     D3D12_TEXTURE_COPY_LOCATION dst = {};
                     dst.pResource = g_sharedBuf;
                     dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
                     dst.PlacedFootprint.Offset = slotBase + kMVecOff;
-                    dst.PlacedFootprint.Footprint = { (DXGI_FORMAT)cap.mvFmt, cap.mvW, cap.mvH, 1, cap.mvPitch };
-                    D3D12_TEXTURE_COPY_LOCATION src = { g_stgMVec[slotIdx], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
+                    dst.PlacedFootprint.Footprint = { (DXGI_FORMAT)localCap.mvFmt, localCap.mvW, localCap.mvH, 1, localCap.mvPitch };
+                    D3D12_TEXTURE_COPY_LOCATION src = { g_stgMVec[localCap.capSlot], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
                     g_auxDmaCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
                 }
                 if (SUCCEEDED(g_auxDmaCl->Close())) {
@@ -945,11 +1080,55 @@ static void WINAPI Hook_ExecuteCommandLists(
                     ID3D12CommandList* auxLists[] = { g_auxDmaCl };
                     g_copyQueue->ExecuteCommandLists(1, auxLists);
                     g_copyQueue->Signal(g_auxDmaDoneFence, auxVal);
-                    g_slotAuxDmaVal[slotIdx] = auxVal;
-                    cap.auxDmaDispatched = true;
+                    g_slotAuxDmaVal[auxSlotIdx] = auxVal;
                     g_earlyAuxDmaCount++;
+                    EnterCriticalSection(&g_capCs);
+                    if (g_capRing[hitCapIdx].valid && g_capRing[hitCapIdx].seq == hitSeq) {
+                        g_capRing[hitCapIdx].auxSlotIdx = auxSlotIdx;
+                        g_capRing[hitCapIdx].auxDmaDispatched = true;
+                    }
+                    LeaveCriticalSection(&g_capCs);
                 }
             }
+        }
+        LeaveCriticalSection(&g_cs);
+    }
+}
+
+static void WINAPI Hook_ExecuteCommandLists(
+    ID3D12CommandQueue* self, UINT NumCommandLists, ID3D12CommandList* const* ppCommandLists)
+{
+    g_origExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+    OnQueueExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+}
+
+static void WINAPI Hook_RawExecuteCommandLists(
+    ID3D12CommandQueue* self, UINT NumCommandLists, ID3D12CommandList* const* ppCommandLists)
+{
+    g_origRawExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+    OnQueueExecuteCommandLists(self, NumCommandLists, ppCommandLists);
+}
+
+static void EnsureRawQueueExecHook(ID3D12GraphicsCommandList* cl) {
+    if (g_rawExecChecked || !cl) return;
+    EnterCriticalSection(&g_cs);
+    if (!g_rawExecChecked) {
+        g_rawExecChecked = true;
+        ID3D12Device* evalDev = nullptr;
+        if (SUCCEEDED(cl->GetDevice(IID_PPV_ARGS(&evalDev))) && evalDev) {
+            D3D12_COMMAND_QUEUE_DESC qd = {};
+            qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            ID3D12CommandQueue* tmpQ = nullptr;
+            if (SUCCEEDED(evalDev->CreateCommandQueue(&qd, IID_PPV_ARGS(&tmpQ))) && tmpQ) {
+                void** vtbl = *(void***)tmpQ;
+                if (vtbl && vtbl[10] != (void*)Hook_ExecuteCommandLists && vtbl[10] != (void*)Hook_RawExecuteCommandLists) {
+                    if (PatchVtable(tmpQ, 10, (void*)Hook_RawExecuteCommandLists, (void**)&g_origRawExecuteCommandLists)) {
+                        g_rawExecHooked = true;
+                    }
+                }
+                tmpQ->Release();
+            }
+            evalDev->Release();
         }
     }
     LeaveCriticalSection(&g_cs);
@@ -1017,6 +1196,9 @@ static void InitSharedTransport(ID3D12Device* dev, ID3D12CommandQueue* q, IDXGIS
     g_reflexEv   = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_dmaDoneFence));
     g_dmaDoneEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_capDoneFence));
+    g_capDmaEv  = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_capWaitEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     if (g_xprocDir[0]) {
         wchar_t iniPath[MAX_PATH] = {};
@@ -1079,14 +1261,24 @@ static void InitSharedTransport(ID3D12Device* dev, ID3D12CommandQueue* q, IDXGIS
         (unsigned)hrHeap, (unsigned)hrHeapHandle, (unsigned)hrBuf, (unsigned)hrFence, (unsigned)hrFenceHandle);
 
     if (g_shm && SUCCEEDED(hrHeapHandle) && SUCCEEDED(hrBuf) && SUCCEEDED(hrFenceHandle) && clOk) {
-        if (g_earlyAuxDma != 0 && g_auxDmaCl != nullptr) {
-            PatchVtable(q, 10, (void*)Hook_ExecuteCommandLists, (void**)&g_origExecuteCommandLists);
-        }
+        PatchVtable(q, 10, (void*)Hook_ExecuteCommandLists, (void**)&g_origExecuteCommandLists);
         g_ready = true;
         TryInstallNgxHook();
         LaunchWorkerProcess();
     }
     LeaveCriticalSection(&g_cs);
+}
+
+static void FlushSubmittedCapsAndMarkReset() {
+    EnterCriticalSection(&g_capCs);
+    for (uint32_t i = 0; i < kCapSlots; ++i) {
+        if (g_capRing[i].valid && g_capRing[i].submitted) {
+            g_capRing[i].valid = false;
+            g_capDropFlushCount++;
+        }
+    }
+    LeaveCriticalSection(&g_capCs);
+    g_forceResetAfterDrop = true;
 }
 
 static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
@@ -1095,25 +1287,43 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
     if (!g_shm) return;
 
     InterlockedIncrement(&g_shm->presentCount);
-    if (!g_shm->bridgeActive) return;
+    if (!g_shm->bridgeActive) {
+        if (g_wasBridgeActive) {
+            g_wasBridgeActive = false;
+            EnterCriticalSection(&g_capCs);
+            for (uint32_t i = 0; i < kCapSlots; ++i) {
+                g_capRing[i].valid = false;
+                g_capRing[i].submitted = false;
+            }
+            LeaveCriticalSection(&g_capCs);
+            g_forceResetAfterDrop = true;
+        }
+        return;
+    }
+    g_wasBridgeActive = true;
 
     uint64_t fid = ++g_frameCounter;
     uint32_t slotIdx = (uint32_t)(fid % kRingSlots);
     uint64_t slotBase = (uint64_t)slotIdx * kSlotStride;
 
-    if (g_slotDirVal[slotIdx] > 0 && g_dirReadyFence->GetCompletedValue() < g_slotDirVal[slotIdx]) {
-        g_dirReadyFence->SetEventOnCompletion(g_slotDirVal[slotIdx], g_dirReadyEv);
-        WaitForSingleObject(g_dirReadyEv, 100);
+    if (g_slotDirVal[slotIdx] > 0 && !WaitFenceTimeoutMs(g_dirReadyFence, g_slotDirVal[slotIdx], g_dirReadyEv, 100)) {
+        FlushSubmittedCapsAndMarkReset();
+        --g_frameCounter;
+        g_dropBusyCount++;
+        return;
     }
-    if (g_slotDmaVal[slotIdx] > 0 && g_dmaDoneFence->GetCompletedValue() < g_slotDmaVal[slotIdx]) {
-        g_dmaDoneFence->SetEventOnCompletion(g_slotDmaVal[slotIdx], g_dmaDoneEv);
-        WaitForSingleObject(g_dmaDoneEv, 100);
+    if (g_slotDmaVal[slotIdx] > 0 && !WaitFenceTimeoutMs(g_dmaDoneFence, g_slotDmaVal[slotIdx], g_dmaDoneEv, 100)) {
+        FlushSubmittedCapsAndMarkReset();
+        --g_frameCounter;
+        g_dropBusyCount++;
+        return;
     }
-    bool earlyAuxForThisFrame = (g_pendingSlots[slotIdx].frameId == fid && g_pendingSlots[slotIdx].auxDmaDispatched);
-    if (!earlyAuxForThisFrame && g_slotAuxDmaVal[slotIdx] > 0 && g_auxDmaDoneFence &&
-        g_auxDmaDoneFence->GetCompletedValue() < g_slotAuxDmaVal[slotIdx]) {
-        g_auxDmaDoneFence->SetEventOnCompletion(g_slotAuxDmaVal[slotIdx], g_auxDmaDoneEv);
-        WaitForSingleObject(g_auxDmaDoneEv, 100);
+    if (g_slotAuxDmaVal[slotIdx] > 0 && g_auxDmaDoneFence &&
+        !WaitFenceTimeoutMs(g_auxDmaDoneFence, g_slotAuxDmaVal[slotIdx], g_auxDmaDoneEv, 100)) {
+        FlushSubmittedCapsAndMarkReset();
+        --g_frameCounter;
+        g_dropBusyCount++;
+        return;
     }
     // Wait up to 2 ms (QPC-based, independent of timeBeginPeriod) so Present() is never stalled ~50 ms.
     if (fid > kRingSlots && g_shm->consumedFrameId > 0 &&
@@ -1127,15 +1337,7 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
             SwitchToThread();
         }
         if (g_shm->bridgeActive && (g_shm->consumedFrameId + kRingSlots <= fid)) {
-            // Clear pending slot on skip so CaptureNgxBuffers does not mistake the rolled-back fid as alreadyCaptured.
-            EnterCriticalSection(&g_cs);
-            if (g_pendingSlots[slotIdx].frameId == fid) {
-                g_pendingSlots[slotIdx].frameId = 0;
-                g_pendingSlots[slotIdx].hasDepth = 0;
-                g_pendingSlots[slotIdx].hasMVec = 0;
-                g_pendingSlots[slotIdx].auxDmaDispatched = false;
-            }
-            LeaveCriticalSection(&g_cs);
+            FlushSubmittedCapsAndMarkReset();
             --g_frameCounter;
             g_dropBusyCount++;
             return;
@@ -1144,7 +1346,11 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
 
     UINT bbIdx = g_swapChain->GetCurrentBackBufferIndex();
     ID3D12Resource* bb = nullptr;
-    if (FAILED(g_swapChain->GetBuffer(bbIdx, IID_PPV_ARGS(&bb))) || !bb) return;
+    if (FAILED(g_swapChain->GetBuffer(bbIdx, IID_PPV_ARGS(&bb))) || !bb) {
+        FlushSubmittedCapsAndMarkReset();
+        --g_frameCounter;
+        return;
+    }
 
     D3D12_RESOURCE_DESC bd = bb->GetDesc();
     DXGI_FORMAT copyFmt = ResolveCopyableFormat(bd.Format);
@@ -1156,10 +1362,8 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
     if (bpp > 0 && (uint64_t)pitch * h <= kMaxPlaneBytes) {
         LARGE_INTEGER pubQpc = {};
         QueryPerformanceCounter(&pubQpc);
-        const PendingNgxCapture cap = g_pendingSlots[slotIdx];
-        bool hasValidCap = (cap.frameId == fid);
 
-        if (g_hasAsyncCopy && EnsureStagingRing(g_stgColor, g_stgColW, g_stgColH, g_stgColFmt, w, h, copyFmt)) {
+        if (g_hasAsyncCopy && EnsureStagingRing(g_stgColor, kRingSlots, g_stgColW, g_stgColH, g_stgColFmt, w, h, copyFmt)) {
             ID3D12Resource* stgCol = g_stgColor[slotIdx];
             g_dirAlloc[slotIdx]->Reset();
             g_dirCl->Reset(g_dirAlloc[slotIdx], nullptr);
@@ -1167,10 +1371,10 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
             if (g_useEnhancedBarriers && g_dirCl7) {
                 D3D12_TEXTURE_BARRIER pre[2] = {
                     MakeTexBarrier(bb,
-                        D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS,   D3D12_BARRIER_LAYOUT_PRESENT,
+                        D3D12_BARRIER_SYNC_ALL,  D3D12_BARRIER_ACCESS_COMMON,      D3D12_BARRIER_LAYOUT_PRESENT,
                         D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_SOURCE, D3D12_BARRIER_LAYOUT_COPY_SOURCE),
                     MakeTexBarrier(stgCol,
-                        D3D12_BARRIER_SYNC_ALL,  D3D12_BARRIER_ACCESS_COMMON,      D3D12_BARRIER_LAYOUT_COMMON,
+                        D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS,   D3D12_BARRIER_LAYOUT_COMMON,
                         D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST,   D3D12_BARRIER_LAYOUT_COPY_DEST)
                 };
                 D3D12_BARRIER_GROUP gPre = {};
@@ -1187,7 +1391,7 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
                         D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS,   D3D12_BARRIER_LAYOUT_PRESENT),
                     MakeTexBarrier(stgCol,
                         D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_ACCESS_COPY_DEST,   D3D12_BARRIER_LAYOUT_COPY_DEST,
-                        D3D12_BARRIER_SYNC_ALL,  D3D12_BARRIER_ACCESS_COMMON,      D3D12_BARRIER_LAYOUT_COMMON)
+                        D3D12_BARRIER_SYNC_NONE, D3D12_BARRIER_ACCESS_NO_ACCESS,   D3D12_BARRIER_LAYOUT_COMMON)
                 };
                 D3D12_BARRIER_GROUP gPost = {};
                 gPost.Type = D3D12_BARRIER_TYPE_TEXTURE; gPost.NumBarriers = 2; gPost.pTextureBarriers = post;
@@ -1215,6 +1419,8 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
             HRESULT hrCloseDir = g_dirCl->Close();
             if (FAILED(hrCloseDir)) {
                 Log("ERROR: g_dirCl->Close() failed hr=0x%08X (skipping frame)", (unsigned)hrCloseDir);
+                FlushSubmittedCapsAndMarkReset();
+                --g_frameCounter;
                 bb->Release();
                 return;
             }
@@ -1222,6 +1428,48 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
             g_queue->ExecuteCommandLists(1, dirLists);
             g_queue->Signal(g_dirReadyFence, fid);
             g_slotDirVal[slotIdx] = fid;
+
+            PendingNgxCapture cap = {};
+            bool hasValidCap = false;
+            EnterCriticalSection(&g_capCs);
+            if (g_qpcFreq.QuadPart > 0) {
+                for (uint32_t i = 0; i < kCapSlots; ++i) {
+                    if (g_capRing[i].valid && g_capRing[i].submitted) {
+                        double ageMs = (double)(pubQpc.QuadPart - g_capRing[i].submitQpc) * 1000.0 / (double)g_qpcFreq.QuadPart;
+                        if (ageMs > 250.0) {
+                            g_capRing[i].valid = false;
+                            g_capStaleDropCount++;
+                        }
+                    }
+                }
+            }
+            int bestIdx = -1;
+            uint64_t bestSeq = 0;
+            uint32_t unsubCount = 0;
+            for (uint32_t i = 0; i < kCapSlots; ++i) {
+                if (!g_capRing[i].valid) continue;
+                if (g_capRing[i].submitted) {
+                    if (bestIdx < 0 || g_capRing[i].seq > bestSeq) {
+                        bestSeq = g_capRing[i].seq;
+                        bestIdx = (int)i;
+                    }
+                } else {
+                    unsubCount++;
+                }
+            }
+            if (bestIdx >= 0) {
+                cap = g_capRing[bestIdx];
+                hasValidCap = true;
+                for (uint32_t i = 0; i < kCapSlots; ++i) {
+                    if (g_capRing[i].valid && g_capRing[i].submitted) {
+                        g_capRing[i].valid = false;
+                        if ((int)i != bestIdx) g_capStaleDropCount++;
+                    }
+                }
+            } else if (unsubCount > 0) {
+                g_capUnsubSkipCount++;
+            }
+            LeaveCriticalSection(&g_capCs);
 
             g_dmaAlloc[slotIdx]->Reset();
             g_dmaCl->Reset(g_dmaAlloc[slotIdx], nullptr);
@@ -1235,25 +1483,26 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
                 D3D12_TEXTURE_COPY_LOCATION src = { stgCol, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
                 g_dmaCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
             }
+            bool skipAuxCopy = (cap.auxDmaDispatched && cap.auxSlotIdx == slotIdx);
             if (hasValidCap && (cap.hasDepth || cap.hasMVec)) g_totalAuxCapCount++;
-            if (hasValidCap && !cap.auxDmaDispatched && cap.hasDepth && g_stgDepth[slotIdx] &&
-                cap.depthW == g_stgDepthW && cap.depthH == g_stgDepthH) {
+            if (hasValidCap && !skipAuxCopy && cap.hasDepth && cap.capSlot < kCapSlots &&
+                g_stgDepth[cap.capSlot] && cap.depthW == g_stgDepthW && cap.depthH == g_stgDepthH) {
                 D3D12_TEXTURE_COPY_LOCATION dst = {};
                 dst.pResource = g_sharedBuf;
                 dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
                 dst.PlacedFootprint.Offset = slotBase + kDepthOff;
                 dst.PlacedFootprint.Footprint = { (DXGI_FORMAT)cap.depthFmt, cap.depthW, cap.depthH, 1, cap.depthPitch };
-                D3D12_TEXTURE_COPY_LOCATION src = { g_stgDepth[slotIdx], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
+                D3D12_TEXTURE_COPY_LOCATION src = { g_stgDepth[cap.capSlot], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
                 g_dmaCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
             }
-            if (hasValidCap && !cap.auxDmaDispatched && cap.hasMVec && g_stgMVec[slotIdx] &&
-                cap.mvW == g_stgMvW && cap.mvH == g_stgMvH) {
+            if (hasValidCap && !skipAuxCopy && cap.hasMVec && cap.capSlot < kCapSlots &&
+                g_stgMVec[cap.capSlot] && cap.mvW == g_stgMvW && cap.mvH == g_stgMvH) {
                 D3D12_TEXTURE_COPY_LOCATION dst = {};
                 dst.pResource = g_sharedBuf;
                 dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
                 dst.PlacedFootprint.Offset = slotBase + kMVecOff;
                 dst.PlacedFootprint.Footprint = { (DXGI_FORMAT)cap.mvFmt, cap.mvW, cap.mvH, 1, cap.mvPitch };
-                D3D12_TEXTURE_COPY_LOCATION src = { g_stgMVec[slotIdx], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
+                D3D12_TEXTURE_COPY_LOCATION src = { g_stgMVec[cap.capSlot], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
                 g_dmaCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
             }
             g_dmaCl->Close();
@@ -1272,17 +1521,45 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
                 m.hasDepth = 0; m.hasMVec = 0; m.mvScaleX = 1.0f; m.mvScaleY = 1.0f; m.reset = 1; m.depthInverted = 1;
                 m.hasJitter = 0; m.jitterX = 0.0f; m.jitterY = 0.0f;
             }
+            if (g_forceResetAfterDrop) {
+                m.reset = 1;
+                g_forceResetAfterDrop = false;
+            }
             m.publishQpc = pubQpc.QuadPart;
             MemoryBarrier();
             m.frameId = fid;
 
             g_copyQueue->Wait(g_dirReadyFence, fid);
+            if (hasValidCap && cap.gpuDoneVal > 0 && g_capDoneFence) {
+                g_copyQueue->Wait(g_capDoneFence, cap.gpuDoneVal);
+            }
             ID3D12CommandList* dmaLists[] = { g_dmaCl };
             g_copyQueue->ExecuteCommandLists(1, dmaLists);
             g_copyQueue->Signal(g_sharedFence, fid);
             g_copyQueue->Signal(g_dmaDoneFence, fid);
             g_slotDmaVal[slotIdx] = fid;
+            if (hasValidCap && cap.capSlot < kCapSlots) {
+                EnterCriticalSection(&g_capCs);
+                g_capSlotDmaVal[cap.capSlot] = fid;
+                LeaveCriticalSection(&g_capCs);
+            }
             g_shm->latestFrameId = fid;
+
+            {
+                uint64_t dirDone = g_dirReadyFence ? g_dirReadyFence->GetCompletedValue() : fid;
+                uint64_t dmaDone = g_sharedFence ? g_sharedFence->GetCompletedValue() : fid;
+                uint64_t dirLag = (fid > dirDone) ? (fid - dirDone) : 0;
+                uint64_t dmaLag = (fid > dmaDone) ? (fid - dmaDone) : 0;
+                uint64_t capLag = 0;
+                if (hasValidCap && cap.gpuDoneVal > 0 && g_capDoneFence) {
+                    uint64_t capDone = g_capDoneFence->GetCompletedValue();
+                    capLag = (cap.gpuDoneVal > capDone) ? (cap.gpuDoneVal - capDone) : 0;
+                }
+                g_dirLagSum += dirLag;
+                g_capLagSum += capLag;
+                g_dmaLagSum += dmaLag;
+                g_lagSamples++;
+            }
 
             if (!g_loggedFirstPresent) {
                 g_loggedFirstPresent = true;
@@ -1362,48 +1639,49 @@ static void ReflexLowLatencyWait() {
         }
     }
 
+    double waitMs = 0.0;
+    double appliedJitMs = 0.0;
     if (g_lowLatencyMode == 0) {
         g_jitSleepMs = 0.0;
-        return;
-    }
-
-    uint64_t fid = g_frameCounter;
-    if (fid < 2) return;
-
-    // Mode 1 (Reflex JIT): cap game GPU in-flight frames to <= 1 (fid - 1), eliminating 2-3 frame queue pileups.
-    // Mode 2 (Ultra 0-Queue): wait for current frame (fid) to finish on game GPU (0 frames queued ahead).
-    uint64_t targetVal = (g_lowLatencyMode == 2) ? fid : (fid - 1);
-    double waitMs = 0.0;
-    if (g_dirReadyFence->GetCompletedValue() < targetVal) {
-        LARGE_INTEGER t0, t1;
-        QueryPerformanceCounter(&t0);
-        g_dirReadyFence->SetEventOnCompletion(targetVal, g_reflexEv);
-        WaitForSingleObject(g_reflexEv, 100);
-        QueryPerformanceCounter(&t1);
-        waitMs = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)g_qpcFreq.QuadPart;
-    }
-
-    double appliedJitMs = 0.0;
-    if (g_lowLatencyMode == 1) {
-        // Closed-loop Reflex JIT controller:
-        // waitMs == exact time frame `fid` sat idle in game GPU's queue waiting for `fid - 1`.
-        // Target 2.5 ms safety cushion so game GPU never starves (0% FPS loss) while draining ~10-15 ms queue latency.
-        constexpr double kTargetWaitMs = 2.5;
-        double err = waitMs - kTargetWaitMs;
-        if (err > 0.0) {
-            g_jitSleepMs += err * 0.25; // smooth ramp up
-        } else {
-            g_jitSleepMs += err * 0.60; // fast back-off to prevent GPU starvation on scene transitions
-        }
-        if (g_jitSleepMs < 0.0) g_jitSleepMs = 0.0;
-        if (g_jitSleepMs > 18.0) g_jitSleepMs = 18.0;
-
-        if (g_jitSleepMs > 0.3) {
-            appliedJitMs = g_jitSleepMs;
-            SleepPreciseMs(appliedJitMs);
-        }
     } else {
-        g_jitSleepMs = 0.0;
+        uint64_t fid = g_frameCounter;
+        if (fid >= 2) {
+            // Mode 1 (Reflex JIT): cap game GPU in-flight frames to <= 1 (fid - 1), eliminating 2-3 frame queue pileups.
+            // Mode 2 (Ultra 0-Queue): wait for current frame (fid) to finish on game GPU (0 frames queued ahead).
+            uint64_t targetVal = (g_lowLatencyMode == 2) ? fid : (fid - 1);
+            if (g_dirReadyFence->GetCompletedValue() < targetVal) {
+                LARGE_INTEGER t0, t1;
+                QueryPerformanceCounter(&t0);
+                WaitFenceTimeoutMs(g_dirReadyFence, targetVal, g_reflexEv, 100);
+                QueryPerformanceCounter(&t1);
+                waitMs = (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)g_qpcFreq.QuadPart;
+            }
+
+            if (g_lowLatencyMode == 1) {
+                // Closed-loop Reflex JIT controller with anti-windup protection
+                if (waitMs > 15.0) {
+                    g_jitSleepMs *= 0.5;
+                } else {
+                    constexpr double kTargetWaitMs = 2.5;
+                    double err = waitMs - kTargetWaitMs;
+                    if (err > 0.0) {
+                        g_jitSleepMs += std::min(err, 4.0) * 0.15;
+                    } else {
+                        g_jitSleepMs += err * 0.60;
+                        if (waitMs < 0.5) g_jitSleepMs *= 0.5;
+                    }
+                }
+                if (g_jitSleepMs < 0.0) g_jitSleepMs = 0.0;
+                if (g_jitSleepMs > 8.0) g_jitSleepMs = 8.0;
+
+                if (g_jitSleepMs > 0.3) {
+                    appliedJitMs = g_jitSleepMs;
+                    SleepPreciseMs(appliedJitMs);
+                }
+            } else {
+                g_jitSleepMs = 0.0;
+            }
+        }
     }
 
     g_reflexLogFrames++;
@@ -1415,7 +1693,10 @@ static void ReflexLowLatencyWait() {
     QueryPerformanceCounter(&tEnd);
     double sec = (double)(tEnd.QuadPart - g_lastReflexLogTick.QuadPart) / (double)g_qpcFreq.QuadPart;
     if (sec >= 5.0 && g_reflexLogFrames > 0) {
-        Log("REFLEX(mode=%d): avgWait=%.2fms (max=%.2fms) | avgJit=%.2fms | curJit=%.2fms | earlyDMA=%llu/%llu | capSkip=%llu | dropBusy=%llu | frames=%llu",
+        double avgDirLag = g_lagSamples ? ((double)g_dirLagSum / (double)g_lagSamples) : 0.0;
+        double avgCapLag = g_lagSamples ? ((double)g_capLagSum / (double)g_lagSamples) : 0.0;
+        double avgDmaLag = g_lagSamples ? ((double)g_dmaLagSum / (double)g_lagSamples) : 0.0;
+        Log("REFLEX(mode=%d): avgWait=%.2fms (max=%.2fms) | avgJit=%.2fms | curJit=%.2fms | earlyDMA=%llu/%llu | capSkip=%llu(busy=%llu,stale=%llu,flush=%llu,unsub=%llu,xQ=%llu) | dropBusy=%llu | frames=%llu | lag(dir=%.2f,cap=%.2f,dma=%.2f)",
             g_lowLatencyMode,
             g_reflexWaitSumMs / (double)g_reflexLogFrames,
             g_reflexMaxWaitMs,
@@ -1424,8 +1705,14 @@ static void ReflexLowLatencyWait() {
             (unsigned long long)g_earlyAuxDmaCount,
             (unsigned long long)g_totalAuxCapCount,
             (unsigned long long)g_capDupSkipCount,
+            (unsigned long long)g_capBusySkipCount,
+            (unsigned long long)g_capStaleDropCount,
+            (unsigned long long)g_capDropFlushCount,
+            (unsigned long long)g_capUnsubSkipCount,
+            (unsigned long long)g_capCrossQueueCount,
             (unsigned long long)g_dropBusyCount,
-            (unsigned long long)g_reflexLogFrames);
+            (unsigned long long)g_reflexLogFrames,
+            avgDirLag, avgCapLag, avgDmaLag);
         g_reflexLogFrames = 0;
         g_reflexWaitSumMs = 0.0;
         g_reflexJitSumMs = 0.0;
@@ -1433,7 +1720,16 @@ static void ReflexLowLatencyWait() {
         g_earlyAuxDmaCount = 0;
         g_totalAuxCapCount = 0;
         g_capDupSkipCount = 0;
+        g_capBusySkipCount = 0;
+        g_capStaleDropCount = 0;
+        g_capDropFlushCount = 0;
+        g_capUnsubSkipCount = 0;
+        g_capCrossQueueCount = 0;
         g_dropBusyCount = 0;
+        g_dirLagSum = 0;
+        g_capLagSum = 0;
+        g_dmaLagSum = 0;
+        g_lagSamples = 0;
         g_lastReflexLogTick = tEnd;
     }
 }
@@ -1755,6 +2051,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID lpReserved) {
         DisableThreadLibraryCalls(hinst);
         InitializeCriticalSection(&g_cs);
         g_csInit = true;
+        InitializeCriticalSection(&g_capCs);
+        g_capCsInit = true;
         InitializeCriticalSection(&g_logRing.cs);
         g_logRing.csInit = true;
         g_logRing.inDllMain = true;
@@ -1810,6 +2108,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID lpReserved) {
         if (g_logRing.thread) { CloseHandle(g_logRing.thread); g_logRing.thread = nullptr; }
         if (g_logRing.ev) { CloseHandle(g_logRing.ev); g_logRing.ev = nullptr; }
         if (g_hiResTimer) { CloseHandle(g_hiResTimer); g_hiResTimer = nullptr; }
+        if (g_capDmaEv) { CloseHandle(g_capDmaEv); g_capDmaEv = nullptr; }
+        if (g_capWaitEv) { CloseHandle(g_capWaitEv); g_capWaitEv = nullptr; }
         if (g_auxDmaDoneEv) { CloseHandle(g_auxDmaDoneEv); g_auxDmaDoneEv = nullptr; }
         if (g_reflexEv) { CloseHandle(g_reflexEv); g_reflexEv = nullptr; }
         if (g_timerBoosted) timeEndPeriod(1);

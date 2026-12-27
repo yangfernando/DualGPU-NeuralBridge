@@ -730,14 +730,54 @@ static const char* InferDlssQualityLabel(uint32_t inW, uint32_t outW) {
     return "UltraPerf";
 }
 
+static bool WaitFenceTimeoutMs(ID3D12Fence* fence, uint64_t val, HANDLE ev, DWORD timeoutMs) {
+    if (!fence || val == 0 || fence->GetCompletedValue() >= val) return true;
+    if (!ev) return false;
+    ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    for (;;) {
+        if (fence->GetCompletedValue() >= val) return true;
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return (fence->GetCompletedValue() >= val);
+        DWORD remMs = (DWORD)(deadline - now);
+        if (remMs == 0) remMs = 1;
+        ResetEvent(ev);
+        if (FAILED(fence->SetEventOnCompletion(val, ev))) {
+            return (fence->GetCompletedValue() >= val);
+        }
+        if (fence->GetCompletedValue() >= val) return true;
+        DWORD r = WaitForSingleObject(ev, remMs);
+        if (fence->GetCompletedValue() >= val) return true;
+        if (r == WAIT_TIMEOUT && remMs <= 15) return false;
+    }
+}
+
 static void WaitGpuQueue(ID3D12CommandQueue* q, CRITICAL_SECTION* qCs, ID3D12Fence* f, HANDLE ev, uint64_t& val) {
     val++;
     if (qCs) EnterCriticalSection(qCs);
     q->Signal(f, val);
     if (qCs) LeaveCriticalSection(qCs);
-    if (f->GetCompletedValue() < val) {
-        f->SetEventOnCompletion(val, ev);
-        WaitForSingleObject(ev, 2000);
+    WaitFenceTimeoutMs(f, val, ev, 2000);
+}
+
+static bool WaitFenceSafe(ID3D12Device* dev, ID3D12Fence* fence, uint64_t val, HANDLE ev, bool checkQuit = true) {
+    if (!fence || val == 0 || fence->GetCompletedValue() >= val) return true;
+    if (!ev) return false;
+    ResetEvent(ev);
+    if (FAILED(fence->SetEventOnCompletion(val, ev))) {
+        return (fence->GetCompletedValue() >= val);
+    }
+    for (;;) {
+        if (fence->GetCompletedValue() >= val) return true;
+        if (checkQuit && g_quit.load()) return false;
+        if (dev && FAILED(dev->GetDeviceRemovedReason())) return false;
+        DWORD r = WaitForSingleObject(ev, 50);
+        if (fence->GetCompletedValue() >= val) return true;
+        if (r == WAIT_OBJECT_0) {
+            ResetEvent(ev);
+            if (FAILED(fence->SetEventOnCompletion(val, ev))) {
+                return (fence->GetCompletedValue() >= val);
+            }
+        }
     }
 }
 
@@ -858,9 +898,16 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
 
     uint64_t statPresents = 0, statGen = 0, statReal = 0;
     double p2pSum = 0.0, p2pSqSum = 0.0, p2pMax = 0.0;
+    double g2rSum = 0.0, r2gSum = 0.0;
+    uint64_t g2rCount = 0, r2gCount = 0;
+    bool lastPresentWasGen = false, hasLastPresent = false;
     uint64_t latCount = 0;
     double latTotalSum = 0.0, latGpuSum = 0.0, latTotalMax = 0.0;
     double latTotalEma = 0.0, latGpuEma = 0.0;
+    double popSum = 0.0, fgWaitSum = 0.0, fifoQSum = 0.0;
+    uint64_t popCount = 0;
+    double scWaitSum = 0.0;
+    uint64_t scWaitCount = 0;
 
     // On-demand GDI->UploadBuffer Toast state (0 overhead when inactive!)
     constexpr uint32_t kMaxToastW = 440, kMaxToastH = 52;
@@ -897,9 +944,8 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
                     return false;
                 }
             }
-            if (pFenceVal > 0 && pFence->GetCompletedValue() < pFenceVal) {
-                pFence->SetEventOnCompletion(pFenceVal, pFenceEv);
-                WaitForSingleObject(pFenceEv, 50);
+            if (!WaitFenceSafe(g_pres.dev, pFence, pFenceVal, pFenceEv)) {
+                return false;
             }
 
             wchar_t textBuf[128] = {};
@@ -1011,13 +1057,10 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         return toastReady;
     };
 
-    auto presentOneTexture = [&](ID3D12Resource* srcTex, ID3D12Resource* splitLeftTex, bool isSplit, bool isGen, int curVsync, int64_t jobPubQpc, double jobGpuMs) {
+    auto presentOneTexture = [&](ID3D12Resource* srcTex, ID3D12Resource* splitLeftTex, bool isSplit, bool isGen, int curVsync, int64_t jobPubQpc, double jobGpuMs, double jobPopMs, double jobFgWaitMs, int jobQBefore) {
         uint32_t aIdx = pCursor % kScBufs;
         pCursor++;
-        if (pAllocVal[aIdx] > 0 && pFence->GetCompletedValue() < pAllocVal[aIdx]) {
-            pFence->SetEventOnCompletion(pAllocVal[aIdx], pFenceEv);
-            WaitForSingleObject(pFenceEv, 50);
-        }
+        if (!WaitFenceSafe(g_pres.dev, pFence, pAllocVal[aIdx], pFenceEv)) return;
 
         UINT bbIdx = g_pres.swapChain->GetCurrentBackBufferIndex();
         ID3D12Resource* bb = nullptr;
@@ -1095,14 +1138,26 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
                 p2pSum += dt;
                 p2pSqSum += dt * dt;
                 if (dt > p2pMax) p2pMax = dt;
+                if (hasLastPresent) {
+                    if (lastPresentWasGen && !isGen) { g2rSum += dt; g2rCount++; }
+                    else if (!lastPresentWasGen && isGen) { r2gSum += dt; r2gCount++; }
+                }
             }
         }
+        lastPresentWasGen = isGen;
+        hasLastPresent = true;
         lastPresentTick = now;
         statPresents++;
         if (isGen) {
             statGen++;
         } else {
             statReal++;
+            if (jobPopMs >= 0.0 && jobPopMs < 500.0) {
+                popSum += jobPopMs;
+                fgWaitSum += jobFgWaitMs;
+                fifoQSum += (double)jobQBefore;
+                popCount++;
+            }
             if (jobPubQpc > 0 && now.QuadPart > jobPubQpc) {
                 double totMs = (double)(now.QuadPart - jobPubQpc) * 1000.0 / (double)freq.QuadPart;
                 if (totMs >= 0.0 && totMs < 500.0) {
@@ -1127,10 +1182,17 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
             double sd = sqrt(var);
             double avgLat = latCount ? (latTotalSum / (double)latCount) : 0.0;
             double avgGpu = latCount ? (latGpuSum / (double)latCount) : 0.0;
-            Log("PRESENT: %.1f fps | p2p=%.2f ms (sd=%.2f max=%.2f) | bridgeLat=+%.1fms (gpu=%.1fms max=%.1fms) | gen=%llu real=%llu | FG=%dx vsync=%d",
+            double avgG2r = g2rCount ? (g2rSum / (double)g2rCount) : 0.0;
+            double avgR2g = r2gCount ? (r2gSum / (double)r2gCount) : 0.0;
+            double avgPop = popCount ? (popSum / (double)popCount) : 0.0;
+            double avgFgW = popCount ? (fgWaitSum / (double)popCount) : 0.0;
+            double avgScW = scWaitCount ? (scWaitSum / (double)scWaitCount) : 0.0;
+            double avgQ   = popCount ? (fifoQSum / (double)popCount) : 0.0;
+            Log("PRESENT: %.1f fps | p2p=%.2f ms (sd=%.2f max=%.2f) | bridgeLat=+%.1fms (gpu=%.1fms max=%.1fms) | gen=%llu real=%llu | FG=%dx vsync=%d | g2r=%.2f/r2g=%.2f | pop=%.1f fgW=%.1f scW=%.2f q=%.2f",
                 fps, mean, sd, p2pMax, avgLat, avgGpu, latTotalMax,
                 (unsigned long long)statGen, (unsigned long long)statReal,
-                g_fgMultiLive.load(), curVsync);
+                g_fgMultiLive.load(), curVsync,
+                avgG2r, avgR2g, avgPop, avgFgW, avgScW, avgQ);
             if (g_pres.shm) {
                 g_pres.shm->live.presentFps  = (float)fps;
                 g_pres.shm->live.bridgeLatMs = (float)avgLat;
@@ -1138,7 +1200,10 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
             }
             statPresents = statGen = statReal = 0;
             p2pSum = p2pSqSum = p2pMax = 0.0;
+            g2rSum = r2gSum = 0.0; g2rCount = r2gCount = 0;
             latCount = 0; latTotalSum = latGpuSum = latTotalMax = 0.0;
+            popSum = fgWaitSum = fifoQSum = 0.0; popCount = 0;
+            scWaitSum = 0.0; scWaitCount = 0;
             lastStatTick = now;
         }
     };
@@ -1153,8 +1218,10 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
 
         PresentJob job = {};
         int backlog = 0;
+        int qBefore = 0;
         EnterCriticalSection(&g_pres.jobCs);
         if (g_pres.fifoCount > 0) {
+            qBefore = g_pres.fifoCount;
             job = g_pres.fifo[g_pres.fifoHead];
             g_pres.fifo[g_pres.fifoHead].valid = false;
             g_pres.fifoHead = (g_pres.fifoHead + 1) % 2;
@@ -1168,9 +1235,11 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
             continue;
         }
 
-        if (g_pres.fgReadyFence->GetCompletedValue() < job.readyFence) {
-            g_pres.fgReadyFence->SetEventOnCompletion(job.readyFence, readyEv);
-            WaitForSingleObject(readyEv, 100);
+        LARGE_INTEGER popTick = {};
+        QueryPerformanceCounter(&popTick);
+        if (!WaitFenceSafe(g_pres.dev, g_pres.fgReadyFence, job.readyFence, readyEv)) {
+            g_pres.setInUse[job.setIdx].store(0);
+            break;
         }
         if (g_pres.shm && job.frameId > 0) {
             AdvanceMonotonicU64(&g_pres.shm->consumedFrameId, job.frameId);
@@ -1179,39 +1248,60 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         QueryPerformanceCounter(&gpuDoneTick);
         double jobGpuMs = (job.publishQpc > 0 && gpuDoneTick.QuadPart > job.publishQpc)
             ? ((double)(gpuDoneTick.QuadPart - job.publishQpc) * 1000.0 / (double)freq.QuadPart) : -1.0;
+        double jobPopMs = (job.publishQpc > 0 && popTick.QuadPart > job.publishQpc)
+            ? ((double)(popTick.QuadPart - job.publishQpc) * 1000.0 / (double)freq.QuadPart) : -1.0;
+        double jobFgWaitMs = (gpuDoneTick.QuadPart >= popTick.QuadPart)
+            ? ((double)(gpuDoneTick.QuadPart - popTick.QuadPart) * 1000.0 / (double)freq.QuadPart) : 0.0;
 
         const int curVsync = g_vsyncLive.load(std::memory_order_acquire);
         const float curRefreshHz = g_refreshLimitHzLive.load(std::memory_order_acquire);
 
         uint32_t s = job.setIdx;
         uint32_t totalN = 1 + job.genCount;
-        double baseStepMs = job.intervalMs / (double)totalN;
-        double stepMs = baseStepMs;
-        if (curRefreshHz > 0.0f) {
-            double effLimit = (curRefreshHz > 10.0f) ? (double)curRefreshHz : 10.0;
-            double minStepMs = 1000.0 / effLimit;
-            stepMs = std::max(minStepMs, baseStepMs);
-            if (backlog > 0 && job.genCount > 0 && baseStepMs > minStepMs) {
-                stepMs = std::max(minStepMs, baseStepMs * 0.96);
+        double stepMs = 0.0;
+        if (job.genCount == 0) {
+            if (curRefreshHz > 0.0f) {
+                double effLimit = (curRefreshHz > 10.0f) ? (double)curRefreshHz : 10.0;
+                stepMs = 1000.0 / effLimit;
             }
-        } else if (backlog > 0 && job.genCount > 0) {
-            // Unlimited mode: still pace generated frames evenly, speed up slightly to drain backlog without bursting
-            stepMs = baseStepMs * 0.96;
+        } else {
+            double baseStepMs = job.intervalMs / (double)totalN;
+            stepMs = baseStepMs;
+            if (curRefreshHz > 0.0f) {
+                double effLimit = (curRefreshHz > 10.0f) ? (double)curRefreshHz : 10.0;
+                double minStepMs = 1000.0 / effLimit;
+                stepMs = std::max(minStepMs, baseStepMs);
+                if (backlog > 0 && baseStepMs > minStepMs) {
+                    stepMs = std::max(minStepMs, baseStepMs * 0.88);
+                }
+            } else if (backlog > 0) {
+                // Unlimited mode: still pace generated frames evenly, drain backlog without bursting
+                stepMs = baseStepMs * 0.88;
+            }
         }
         LONGLONG stepTicks = (LONGLONG)(stepMs * (double)freq.QuadPart / 1000.0);
 
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        if (nextDeadline.QuadPart == 0 ||
-            now.QuadPart - nextDeadline.QuadPart > stepTicks * 2 ||
-            nextDeadline.QuadPart - now.QuadPart > stepTicks * 2 ||
-            now.QuadPart > nextDeadline.QuadPart) {
-            nextDeadline = now;
+        if (stepTicks > 0) {
+            LARGE_INTEGER now;
+            QueryPerformanceCounter(&now);
+            if (nextDeadline.QuadPart == 0 ||
+                now.QuadPart - nextDeadline.QuadPart > stepTicks * 2 ||
+                nextDeadline.QuadPart - now.QuadPart > stepTicks * 2 ||
+                now.QuadPart > nextDeadline.QuadPart) {
+                nextDeadline = now;
+            }
         }
 
         for (uint32_t k = 0; k < totalN; ++k) {
             if (g_quit.load() || g_pres.pauseReq.load()) break;
-            if (g_pres.waitableSc) WaitForSingleObject(g_pres.waitableSc, 50);
+            if (g_pres.waitableSc) {
+                LARGE_INTEGER scT0 = {}, scT1 = {};
+                QueryPerformanceCounter(&scT0);
+                WaitForSingleObject(g_pres.waitableSc, 50);
+                QueryPerformanceCounter(&scT1);
+                scWaitSum += (double)(scT1.QuadPart - scT0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+                scWaitCount++;
+            }
             if (!curVsync && (job.genCount > 0 || curRefreshHz > 0.0f)) {
                 LARGE_INTEGER preSleepNow;
                 QueryPerformanceCounter(&preSleepNow);
@@ -1221,32 +1311,30 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
                 SleepUntilQpc(nextDeadline, freq, hiResTimer);
                 LARGE_INTEGER afterSleep;
                 QueryPerformanceCounter(&afterSleep);
-                nextDeadline.QuadPart = std::max(nextDeadline.QuadPart + stepTicks, afterSleep.QuadPart + stepTicks);
-            } else if (curVsync) {
+                nextDeadline.QuadPart += stepTicks;
+                if (afterSleep.QuadPart - nextDeadline.QuadPart > 0) {
+                    // Only re-anchor if we actually fell more than a full step behind
+                    nextDeadline.QuadPart = afterSleep.QuadPart + stepTicks;
+                }
+            } else {
                 nextDeadline.QuadPart = 0;
             }
             if (k < job.genCount) {
-                presentOneTexture(g_pres.texGen[s][k], nullptr, false, true, curVsync, job.publishQpc, jobGpuMs);
+                presentOneTexture(g_pres.texGen[s][k], nullptr, false, true, curVsync, job.publishQpc, jobGpuMs, jobPopMs, jobFgWaitMs, qBefore);
             } else {
                 if (job.viewMode == 2) {
-                    presentOneTexture(g_pres.texColorSnap[s], nullptr, false, false, curVsync, job.publishQpc, jobGpuMs);
+                    presentOneTexture(g_pres.texColorSnap[s], nullptr, false, false, curVsync, job.publishQpc, jobGpuMs, jobPopMs, jobFgWaitMs, qBefore);
                 } else {
-                    presentOneTexture(g_pres.texReal[s], g_pres.texColorSnap[s], (job.viewMode == 1), false, curVsync, job.publishQpc, jobGpuMs);
+                    presentOneTexture(g_pres.texReal[s], g_pres.texColorSnap[s], (job.viewMode == 1), false, curVsync, job.publishQpc, jobGpuMs, jobPopMs, jobFgWaitMs, qBefore);
                 }
             }
         }
 
-        if (pFence->GetCompletedValue() < pFenceVal) {
-            pFence->SetEventOnCompletion(pFenceVal, pFenceEv);
-            WaitForSingleObject(pFenceEv, 50);
-        }
+        WaitFenceSafe(g_pres.dev, pFence, pFenceVal, pFenceEv);
         g_pres.setInUse[s].store(0);
     }
 
-    if (pFenceVal > 0 && pFence->GetCompletedValue() < pFenceVal) {
-        pFence->SetEventOnCompletion(pFenceVal, pFenceEv);
-        WaitForSingleObject(pFenceEv, 1000);
-    }
+    WaitFenceTimeoutMs(pFence, pFenceVal, pFenceEv, 1000);
     if (toastUpload) { toastUpload->Release(); toastUpload = nullptr; }
     if (hiResTimer) { CloseHandle(hiResTimer); hiResTimer = nullptr; }
     CloseHandle(pFenceEv);
@@ -1916,6 +2004,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     PFN_ReleaseFeature  pFgRel    = hDlssg ? (PFN_ReleaseFeature)GetProcAddress(hDlssg, "NVSDK_NGX_D3D12_ReleaseFeature") : nullptr;
     PFN_EvaluateFeature pFgEval   = hDlssg ? (PFN_EvaluateFeature)GetProcAddress(hDlssg, "NVSDK_NGX_D3D12_EvaluateFeature") : nullptr;
 
+    bool fgNeedsReset = true;
+    bool nrNeedsReset = true;
     void* nrHandle = nullptr;
     void* nrHandle2 = nullptr;
     ID3D12Resource* texNrMid[kFgSets] = {};
@@ -1945,6 +2035,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         WaitGpuQueue(queue, &queueCs, fgReadyFence, localEv, fgFenceVal);
         Log("CreateFeature(DLSS_NR=18, %ux%u, preset=%d) = 0x%08X handle=%p", outW, outH, g_cfg.preset, cr, nrHandle);
         g_forceResetNext = true;
+        nrNeedsReset = true;
         if (cr != NVSDK_NGX_Result_Success || nrHandle == nullptr) {
             releasePass2Resources();
             return false;
@@ -2052,6 +2143,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 fgCreatedIntH = intH;
                 fgHealthy = true;
                 g_forceResetNext = true;
+                fgNeedsReset = true;
                 Log("CreateFeature(DLSSG=11, %ux%u, fmt=%u, internal=%ux%u, hdr=%d, dyn=%d) = 0x%08X handle=%p",
                     outW, outH, (unsigned)a.fmt, a.iw, a.ih, a.hdr, a.dyn, lastCr, fgHandle);
                 return;
@@ -2184,7 +2276,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     int64_t  lastPublishQpc = 0;
     uint32_t fgFrameId = 0;
     uint32_t setCursor = 0;
-    uint64_t statFrames = 0, statWithDepth = 0, statWithMVec = 0, statWithJitter = 0, statSkipped = 0, statFgErrors = 0;
+    uint64_t statFrames = 0, statWithDepth = 0, statWithMVec = 0, statWithJitter = 0, statSkipped = 0, statFgErrors = 0, statResets = 0;
+    uint64_t statFifoDrop = 0, sLagSum = 0, fLagSum = 0, lagSamples = 0, rxSamples = 0;
+    double   rxSumMs = 0.0;
     uint32_t lastReloadSeq = shm->live.reloadSeq;
     double emaIntervalMs = 21.4;
     bool hasFirstEmaInterval = false;
@@ -2561,8 +2655,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         if (latestFid == 0 || latestFid <= lastConsumedFid) {
             uint64_t nextTarget = lastConsumedFid + 1;
             if (sharedFence->GetCompletedValue() < nextTarget) {
-                sharedFence->SetEventOnCompletion(nextTarget, sharedFenceEv);
-                WaitForSingleObject(sharedFenceEv, 4);
+                ResetEvent(sharedFenceEv);
+                if (SUCCEEDED(sharedFence->SetEventOnCompletion(nextTarget, sharedFenceEv)) &&
+                    sharedFence->GetCompletedValue() < nextTarget) {
+                    WaitForSingleObject(sharedFenceEv, 4);
+                }
             } else {
                 Sleep(1);
             }
@@ -2618,9 +2715,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 for (uint32_t i = 0; i < kFgSets; ++i) g_pres.setInUse[i].store(0);
 
                 WaitGpuQueue(queue, &queueCs, fgReadyFence, localEv, fgFenceVal);
-                if (hasAsyncCopy && copyFenceVal > 0 && workerCopyFence->GetCompletedValue() < copyFenceVal) {
-                    workerCopyFence->SetEventOnCompletion(copyFenceVal, copyEv);
-                    WaitForSingleObject(copyEv, 2000);
+                if (hasAsyncCopy) {
+                    WaitFenceTimeoutMs(workerCopyFence, copyFenceVal, copyEv, 2000);
                 }
                 if (g_pres.presFence && g_pres.presEv) {
                     WaitGpuQueue(presentQueue, nullptr, g_pres.presFence, g_pres.presEv, g_pres.presFenceVal);
@@ -2721,9 +2817,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
 
         // Allocate/resize per-set Depth & MVec rings + DLSS-G feature on render-size change
         if (meta.hasDepth && (meta.depthWidth != curDepthW || meta.depthHeight != curDepthH || meta.depthFormat != curDepthFmt)) {
-            if (hasAsyncCopy && copyFenceVal > 0 && workerCopyFence->GetCompletedValue() < copyFenceVal) {
-                workerCopyFence->SetEventOnCompletion(copyFenceVal, copyEv);
-                WaitForSingleObject(copyEv, 2000);
+            if (hasAsyncCopy) {
+                WaitFenceTimeoutMs(workerCopyFence, copyFenceVal, copyEv, 2000);
             }
             WaitGpuQueue(queue, &queueCs, fgReadyFence, localEv, fgFenceVal);
             for (uint32_t i = 0; i < kFgSets; ++i) {
@@ -2735,9 +2830,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             Log("Allocated Worker GPU Depth ring (x%u): %ux%u fmt=%u", kFgSets, curDepthW, curDepthH, curDepthFmt);
         }
         if (meta.hasMVec && (meta.mvWidth != curMvW || meta.mvHeight != curMvH || meta.mvFormat != curMvFmt)) {
-            if (hasAsyncCopy && copyFenceVal > 0 && workerCopyFence->GetCompletedValue() < copyFenceVal) {
-                workerCopyFence->SetEventOnCompletion(copyFenceVal, copyEv);
-                WaitForSingleObject(copyEv, 2000);
+            if (hasAsyncCopy) {
+                WaitFenceTimeoutMs(workerCopyFence, copyFenceVal, copyEv, 2000);
             }
             WaitGpuQueue(queue, &queueCs, fgReadyFence, localEv, fgFenceVal);
             for (uint32_t i = 0; i < kFgSets; ++i) {
@@ -2770,34 +2864,37 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             statSkipped += (latestFid - lastConsumedFid - 1);
         }
 
-        if (hasAsyncCopy && copyAllocVals[s] > 0 && workerCopyFence->GetCompletedValue() < copyAllocVals[s]) {
-            workerCopyFence->SetEventOnCompletion(copyAllocVals[s], copyEv);
-            WaitForSingleObject(copyEv, 100);
-        }
-        if (allocFenceVals[s] > 0 && fgReadyFence->GetCompletedValue() < allocFenceVals[s]) {
-            fgReadyFence->SetEventOnCompletion(allocFenceVals[s], localEv);
-            WaitForSingleObject(localEv, 100);
-        }
+        if (hasAsyncCopy && !WaitFenceSafe(dev, workerCopyFence, copyAllocVals[s], copyEv)) break;
+        if (!WaitFenceSafe(dev, fgReadyFence, allocFenceVals[s], localEv)) break;
 
         LARGE_INTEGER frameNow;
         QueryPerformanceCounter(&frameNow);
         // Measure emaIntervalMs from Process A's true publishQpc delta (decoupled from Worker/Presenter waits!)
+        uint64_t fidDelta = (lastConsumedFid > 0 && latestFid > lastConsumedFid) ? (latestFid - lastConsumedFid) : 1;
         double dt = 0.0;
         bool hasDt = false;
         if (meta.publishQpc > 0 && lastPublishQpc > 0 && meta.publishQpc > lastPublishQpc) {
-            uint64_t fSteps = (lastConsumedFid > 0 && latestFid > lastConsumedFid) ? (latestFid - lastConsumedFid) : 1;
-            dt = ((double)(meta.publishQpc - lastPublishQpc) * 1000.0 / (double)freq.QuadPart) / (double)fSteps;
+            dt = ((double)(meta.publishQpc - lastPublishQpc) * 1000.0 / (double)freq.QuadPart) / (double)fidDelta;
             hasDt = true;
         } else if (lastFrameTick.QuadPart > 0) {
             dt = (double)(frameNow.QuadPart - lastFrameTick.QuadPart) * 1000.0 / (double)freq.QuadPart;
             hasDt = true;
         }
-        if (hasDt && dt >= 1.0 && dt <= 125.0) {
+        double curFrameDtMs = hasDt ? dt : 0.0;
+        if (hasDt && fidDelta < 2 && dt >= 1.0 && dt <= 125.0) {
             if (!hasFirstEmaInterval) {
                 emaIntervalMs = dt;
                 hasFirstEmaInterval = true;
             } else {
-                emaIntervalMs = emaIntervalMs * 0.85 + dt * 0.15;
+                double clampedDt = std::max(emaIntervalMs * 0.65, std::min(emaIntervalMs * 1.45, dt));
+                emaIntervalMs = emaIntervalMs * 0.88 + clampedDt * 0.12;
+            }
+        }
+        if (meta.publishQpc > 0 && frameNow.QuadPart > meta.publishQpc) {
+            double rxMs = (double)(frameNow.QuadPart - meta.publishQpc) * 1000.0 / (double)freq.QuadPart;
+            if (rxMs < 500.0) {
+                rxSumMs += rxMs;
+                rxSamples++;
             }
         }
         lastPublishQpc = meta.publishQpc;
@@ -2810,6 +2907,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         ID3D12Resource* curMVec  = texMVec[s];
         bool bindDepth = (meta.hasDepth && curDepth != nullptr);
         bool bindMVec  = (meta.hasMVec  && curMVec  != nullptr);
+
+        {
+            uint64_t sDone = sharedFence ? sharedFence->GetCompletedValue() : latestFid;
+            uint64_t sLag = (latestFid > sDone) ? (latestFid - sDone) : 0;
+            sLagSum += sLag;
+            lagSamples++;
+        }
 
         // ---- STEP 1 (v2): Async DMA Download (SysMem -> Worker GPU VRAM) on dedicated COPY queue! ----
         // Overlaps in hardware with Tensor Cores running DLSS 5 + DLSS-G on the previous set!
@@ -2914,10 +3018,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
 
         int curView = g_viewMode.load();
         int effView = menuBypass ? 2 : curView;
-        int doReset = (g_forceResetNext.exchange(false) || meta.reset || !bindMVec) ? 1 : 0;
+        bool stutterSpike = (fidDelta >= 2) || (curFrameDtMs > 55.0) ||
+                            (hasFirstEmaInterval && emaIntervalMs >= 5.0 &&
+                             curFrameDtMs > std::max(34.0, emaIntervalMs * 2.1));
+        int doReset = (g_forceResetNext.exchange(false) || meta.reset || !bindMVec || stutterSpike) ? 1 : 0;
+        bool frameDidReset = (doReset != 0);
 
         // 2A. Run 4K DLSS 5 Neural Rendering -> texReal[s] (1-Pass or 2-Pass chained; bypassed in 2D menus)
         if (effView != 2) {
+            int nrDoReset = (doReset || nrNeedsReset) ? 1 : 0;
+            if (nrDoReset) frameDidReset = true;
             auto evalNrPass = [&](void* handle, ID3D12Resource* inColor, ID3D12Resource* outTex, float passIntensity) {
                 params->Set("DLSSNR.Color", inColor);
                 params->Set("DLSSNR.Output", outTex);
@@ -2949,7 +3059,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                     params->Set("DLSSNR.MVec", (ID3D12Resource*)nullptr);
                 }
 
-                params->Set("DLSSNR.Reset", doReset);
+                params->Set("DLSSNR.Reset", nrDoReset);
                 params->Set("DLSSNR.Intensity", passIntensity);
                 params->Set("DLSSNR.LocalToneStrength", g_cfg.toneStrength);
                 params->Set("DLSSNR.LocalStructureStrength", g_cfg.structureStrength);
@@ -2974,6 +3084,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 barrier(texReal, stReal[s], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 evalNrPass(nrHandle2, texNrMid[s], texReal, g_cfg.nrPass2Intensity);
             }
+            nrNeedsReset = false;
+        } else {
+            nrNeedsReset = true;
         }
 
         // 2B. Run DLSS Multi-Frame Generation (2x / 3x / 4x) -> texGen[s][0..genCount-1]
@@ -2981,6 +3094,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         int wantMult = std::min(fgMaxMult, g_fgMultiLive.load());
         if (effView == 0 && wantMult >= 2 && fgHandle && bindDepth && bindMVec) {
             uint32_t targetGen = (uint32_t)(wantMult - 1);
+            int fgDoReset = (doReset || fgNeedsReset) ? 1 : 0;
+            if (fgDoReset) frameDidReset = true;
             fgFrameId++;
             barrier(texReal, stReal[s], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             float invSign = g_fgInvertLive.load() ? -1.0f : 1.0f;
@@ -3011,7 +3126,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 params->Set("DLSSG.DepthSubrectHeight", curDepthH);
                 params->Set("DLSSG.JitterOffsetX", jx);
                 params->Set("DLSSG.JitterOffsetY", jy);
-                params->Set("DLSSG.Reset", doReset);
+                params->Set("DLSSG.Reset", fgDoReset);
                 params->Set("DLSSG.MultiFrameCount", targetGen);
                 params->Set("DLSSG.MultiFrameIndex", idx + 1u); // 1-indexed!
                 params->Set("DLSSG.CameraFOV", fovRad);
@@ -3042,8 +3157,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             }
             if (allOk) {
                 if (!fgHealthy) { fgHealthy = true; g_forceSyncNow = true; }
-                if (!doReset && fgFrameId >= 2) genCount = targetGen;
+                fgNeedsReset = false;
+                if (!fgDoReset && fgFrameId >= 2) genCount = targetGen;
+            } else {
+                fgNeedsReset = true;
             }
+        } else {
+            fgNeedsReset = true;
         }
 
         // Transition outputs for Presenter AND always return DMA-written textures cleanly back to COMMON!
@@ -3061,6 +3181,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         queue->Signal(fgReadyFence, fgFenceVal);
         LeaveCriticalSection(&queueCs);
         allocFenceVals[s] = fgFenceVal;
+        {
+            uint64_t fDone = fgReadyFence ? fgReadyFence->GetCompletedValue() : fgFenceVal;
+            uint64_t fLag = (fgFenceVal > fDone) ? (fgFenceVal - fDone) : 0;
+            fLagSum += fLag;
+        }
 
         // Hand off set s into the 2-slot FIFO for the dedicated Presenter Thread
         g_pres.setInUse[s].store(1);
@@ -3071,6 +3196,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             g_pres.setInUse[dropped.setIdx].store(0);
             g_pres.fifoHead = (g_pres.fifoHead + 1) % 2;
             g_pres.fifoCount--;
+            statFifoDrop++;
         }
         int tail = (g_pres.fifoHead + g_pres.fifoCount) % 2;
         g_pres.fifo[tail] = { s, genCount, fgFenceVal, emaIntervalMs, effView, meta.publishQpc, latestFid, true };
@@ -3082,6 +3208,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         if (bindDepth)      statWithDepth++;
         if (bindMVec)       statWithMVec++;
         if (meta.hasJitter) statWithJitter++;
+        if (frameDidReset)  statResets++;
         lastConsumedFid = latestFid;
 
         if (!loggedFirstFrame) {
@@ -3103,11 +3230,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             shm->live.mvecPct      = (float)mPct;
             shm->live.jitPct       = (float)jPct;
             shm->live.skippedTotal += statSkipped;
-            Log("WORKER: %.1f real fps (ema=%.2f ms, pace=%.1f) | skipped=%llu | depth=%.0f%% mvec=%.0f%% jit=%.0f%% | fgErr=%llu | preset=%d nrPass=%d FG=%dx",
+            double avgRxMs = rxSamples ? (rxSumMs / (double)rxSamples) : 0.0;
+            double avgSLag = lagSamples ? ((double)sLagSum / (double)lagSamples) : 0.0;
+            double avgFLag = lagSamples ? ((double)fLagSum / (double)lagSamples) : 0.0;
+            Log("WORKER: %.1f real fps (ema=%.2f ms, pace=%.1f) | skipped=%llu rst=%llu | depth=%.0f%% mvec=%.0f%% jit=%.0f%% | fgErr=%llu | preset=%d nrPass=%d FG=%dx | fifoDrop=%llu rx=%.1fms sLag=%.2f fLag=%.2f",
                 fps, emaIntervalMs, shm->targetProducerFps, (unsigned long long)statSkipped,
-                dPct, mPct, jPct,
+                (unsigned long long)statResets, dPct, mPct, jPct,
                 (unsigned long long)statFgErrors, g_cfg.preset,
-                (g_cfg.nrPasses >= 2 && nrHandle2 != nullptr) ? 2 : 1, g_fgMultiLive.load());
+                (g_cfg.nrPasses >= 2 && nrHandle2 != nullptr) ? 2 : 1, g_fgMultiLive.load(),
+                (unsigned long long)statFifoDrop, avgRxMs, avgSLag, avgFLag);
             if (g_nvmlAsync.csInit) {
                 char telemBuf[512] = {};
                 bool hasTelem = false;
@@ -3119,7 +3250,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 LeaveCriticalSection(&g_nvmlAsync.cs);
                 if (hasTelem) Log("%s", telemBuf);
             }
-            statFrames = statWithDepth = statWithMVec = statWithJitter = statSkipped = 0;
+            statFrames = statWithDepth = statWithMVec = statWithJitter = statSkipped = statResets = 0;
+            statFifoDrop = sLagSum = fLagSum = lagSamples = rxSamples = 0;
+            rxSumMs = 0.0;
             lastStatTick = frameNow;
         }
     }
@@ -3134,9 +3267,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     if (hPresThread) { WaitForSingleObject(hPresThread, 3000); CloseHandle(hPresThread); }
     if (g_pres.presEv) { CloseHandle(g_pres.presEv); g_pres.presEv = nullptr; }
     if (g_pres.presFence) { g_pres.presFence->Release(); g_pres.presFence = nullptr; }
-    if (hasAsyncCopy && copyFenceVal > 0 && workerCopyFence->GetCompletedValue() < copyFenceVal) {
-        workerCopyFence->SetEventOnCompletion(copyFenceVal, copyEv);
-        WaitForSingleObject(copyEv, 1000);
+    if (hasAsyncCopy) {
+        WaitFenceTimeoutMs(workerCopyFence, copyFenceVal, copyEv, 1000);
     }
     WaitGpuQueue(queue, &queueCs, fgReadyFence, localEv, fgFenceVal);
     if (!g_cfg.headlessTest) {

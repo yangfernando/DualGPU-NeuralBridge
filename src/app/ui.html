@@ -1395,7 +1395,7 @@
       </div>
       <div>
         <div class="brand-title">NeuralBridge</div>
-        <div class="brand-sub" id="sidebarVersion">v0.4.27 · DUAL-GPU</div>
+        <div class="brand-sub" id="sidebarVersion">v0.5.0 · DUAL-GPU</div>
       </div>
     </div>
 
@@ -1810,6 +1810,13 @@
               </div>
               <label class="switch"><input type="checkbox" id="chkFgInvertMv" onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
             </div>
+            <div class="toggle-row" data-tip="block_ingame_dlssg" style="border:none;padding:0;">
+              <div>
+                <div class="toggle-label">BlockInGameDlssG</div>
+                <div class="toggle-desc" data-i18n="desc_block_dlssg">屏蔽主卡游戏内置 DLSS-G（需重启）</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="chkBlockInGameDlssG" checked onchange="scheduleLiveApply(0)" /><span class="switch-track"></span></label>
+            </div>
           </div>
         </div>
 
@@ -1932,7 +1939,7 @@
             </div>
             <div class="about-box" style="display:flex;justify-content:space-between;align-items:center;">
               <span data-i18n="about_ver_label">控制端版本</span>
-              <span class="chip" id="aboutVersionVal">v0.4.27</span>
+              <span class="chip" id="aboutVersionVal">v0.5.0</span>
             </div>
           </div>
         </div>
@@ -2057,6 +2064,7 @@ const I18N = {
     lbl_fg_fov: '视场角 (FGFovDeg)',
     desc_depth_inv: 'Reversed-Z 深度',
     desc_mv_inv: '翻转光流运动矢量',
+    desc_block_dlssg: '屏蔽主卡游戏内置 DLSS-G（需重启）',
     tip_dblclick_reset: '双击还原默认值',
     lbl_live_auto_apply: '实时自动生效',
     btn_reset_defaults: '恢复默认参数',
@@ -2213,6 +2221,7 @@ const I18N = {
     lbl_fg_fov: 'Camera FOV (FGFovDeg)',
     desc_depth_inv: 'Reversed-Z Depth',
     desc_mv_inv: 'Invert FG Motion Vectors',
+    desc_block_dlssg: 'Block in-game DLSS-G on Game GPU (Restart Req.)',
     tip_dblclick_reset: 'Double-click to reset default',
     lbl_live_auto_apply: 'Live Auto-Apply',
     btn_reset_defaults: 'Reset Defaults',
@@ -2373,7 +2382,7 @@ function mockRpc(method, params) {
           display: { width: 3840, height: 2160, refreshHz: 144, recommendedLimitHz: 140 },
           recommendedGameGpuIndex: 0,
           recommendedWorkerGpuIndex: 1,
-          appVersion: '0.4.27'
+          appVersion: '0.5.0'
         });
       } else if (method === 'scanGameDir') {
         const p = params.path || 'C:\\Games\\Sample D3D12 Game';
@@ -2421,7 +2430,7 @@ function mockRpc(method, params) {
             preset: 1, intensity: 1.20, toneStrength: 0.60, structureStrength: 1.00, skinStrength: 1.00,
             style: 0.00, useAutoMask: 1, depthInverted: 1, fgMulti: 2, fgInvertMv: 0, fgFovDeg: 90.0,
             refreshLimitHz: 140, autoArm: 1, vsync: 0, lowLatencyMode: 1, producerPacing: 1, pauseWhenUnfocused: 1,
-            enhancedBarriers: -1, nrPasses: 1, nrPass2Preset: 2, nrPass2Intensity: 0.50
+            enhancedBarriers: -1, blockInGameDlssG: 1, nrPasses: 1, nrPass2Preset: 2, nrPass2Intensity: 0.50
           }
         });
       } else if (method === 'scanDeployedGames') {
@@ -2883,6 +2892,11 @@ const TIPS = {
       body: '反转传入 DLSS-G 的运动矢量方向符号。若开启 FG 后出现移动物体反向重影、镜头平移撕扯抖动，可开启此项修正。',
       note: '游戏内热键: Ctrl + Alt + F4 实时翻转'
     },
+    block_ingame_dlssg: {
+      title: '屏蔽游戏内置 DLSS-G (BlockInGameDlssG)',
+      badge: '需重启生效',
+      body: '默认开启以拦截主卡加载游戏内置帧生成（nvngx_dlssg / sl.dlss_g），防止与副卡 MFG 冲突或在无显示器主卡上崩溃；若某款 Streamline 游戏对拦截敏感（例如导致 Streamline 初始化失败或触发渲染回退路径），可在游戏内手动关闭帧生成后关闭此开关。'
+    },
     live_auto_apply: {
       title: '桌面端实时自动生效',
       badge: '默认开启',
@@ -3292,6 +3306,11 @@ const TIPS = {
       body: 'Flips motion vector polarity fed into DLSS-G. Enable if moving objects or camera pans show reverse-direction ghosting or judder under Frame Generation.',
       note: 'In-game hotkey: Ctrl + Alt + F4'
     },
+    block_ingame_dlssg: {
+      title: 'Block In-Game DLSS-G (BlockInGameDlssG)',
+      badge: 'Restart Req.',
+      body: 'Enabled by default to block in-game Frame Generation (nvngx_dlssg / sl.dlss_g) on the Game GPU and prevent conflicts with worker MFG. If a Streamline game is sensitive to blocking (causing Streamline init failure or fallback rendering), disable Frame Generation in-game and turn this off.'
+    },
     live_auto_apply: {
       title: 'Live Auto-Apply',
       badge: 'Default ON',
@@ -3605,8 +3624,8 @@ function renderSystemInfo() {
   if (!info) return;
   const gpus = info.gpus || [];
   document.getElementById('singleGpuBanner').classList.toggle('hidden', gpus.length >= 2);
-  document.getElementById('sidebarVersion').textContent = `v${info.appVersion || '0.4.27'} · DUAL-GPU`;
-  document.getElementById('aboutVersionVal').textContent = `v${info.appVersion || '0.4.27'}`;
+  document.getElementById('sidebarVersion').textContent = `v${info.appVersion || '0.5.0'} · DUAL-GPU`;
+  document.getElementById('aboutVersionVal').textContent = `v${info.appVersion || '0.5.0'}`;
 
   if (info.display) {
     document.getElementById('displaySummaryChip').textContent =
@@ -4130,6 +4149,7 @@ function applyConfigToUi(cfg) {
     document.getElementById('selEnhancedBarriers').value = String(readConfigField(cfg, 'enhancedBarriers', 'EnhancedBarriers', -1));
     document.getElementById('chkDepthInv').checked = !!Number(readConfigField(cfg, 'depthInverted', 'DepthInverted', 1));
     document.getElementById('chkFgInvertMv').checked = !!Number(readConfigField(cfg, 'fgInvertMv', 'FGInvertMV', 0));
+    document.getElementById('chkBlockInGameDlssG').checked = !!Number(readConfigField(cfg, 'blockInGameDlssG', 'BlockInGameDlssG', 1));
     document.getElementById('numFgFov').value = readConfigField(cfg, 'fgFovDeg', 'FGFovDeg', 90);
   } finally {
     STATE.suppressLiveApply = prevSuppress;
@@ -4160,6 +4180,7 @@ function collectConfig() {
     producerPacing: document.getElementById('chkPacing').checked,
     pauseWhenUnfocused: document.getElementById('chkPauseUnfocused').checked,
     enhancedBarriers: parseInt(document.getElementById('selEnhancedBarriers').value, 10),
+    blockInGameDlssG: document.getElementById('chkBlockInGameDlssG').checked,
     targetExe: STATE.targetExe,
     snippetPath: STATE.snippetPath,
     dlssgPath: STATE.dlssgPath
@@ -4406,6 +4427,7 @@ function resetTuningDefaultsAction() {
     document.getElementById('chkPauseUnfocused').checked = true;
     document.getElementById('chkDepthInv').checked = true;
     document.getElementById('chkFgInvertMv').checked = false;
+    document.getElementById('chkBlockInGameDlssG').checked = true;
     document.getElementById('numFgFov').value = 90;
     document.getElementById('numRefreshLimit').value = recHz;
   } finally {

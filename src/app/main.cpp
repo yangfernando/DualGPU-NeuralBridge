@@ -55,7 +55,7 @@
 // ============================================================================
 static constexpr wchar_t kWindowTitle[]     = L"DualGPU NeuralBridge";
 static constexpr wchar_t kWindowClass[]     = L"DualGPUNeuralBridgeWnd";
-static constexpr char    kAppVersion[]      = "0.4.27";
+static constexpr char    kAppVersion[]      = "0.5.0";
 static constexpr int     kInitWidthDip      = 1160;
 static constexpr int     kInitHeightDip     = 760;
 static constexpr int     kMinWidthDip       = 960;
@@ -1991,6 +1991,7 @@ static JsonValue HandleScanGameDir(const JsonValue& params) {
     bool autoArm = true;
     bool pauseWhenUnfocused = true;
     int enhancedBarriers = recEnh;
+    bool blockInGameDlssG = true;
     bool depthInverted = true;
     bool fgInvertMv = false;
     double fgFovDeg = 90.0;
@@ -2018,6 +2019,7 @@ static JsonValue HandleScanGameDir(const JsonValue& params) {
         autoArm            = ReadIniIntW(iniPath, L"AutoArm", autoArm ? 1 : 0) != 0;
         pauseWhenUnfocused = ReadIniIntW(iniPath, L"PauseWhenUnfocused", pauseWhenUnfocused ? 1 : 0) != 0;
         enhancedBarriers   = ReadIniIntW(iniPath, L"EnhancedBarriers", enhancedBarriers) != 0 ? 1 : 0;
+        blockInGameDlssG   = ReadIniIntW(iniPath, L"BlockInGameDlssG", blockInGameDlssG ? 1 : 0) != 0;
         depthInverted      = ReadIniIntW(iniPath, L"DepthInverted", depthInverted ? 1 : 0) != 0;
         fgInvertMv         = ReadIniIntW(iniPath, L"FGInvertMV", fgInvertMv ? 1 : 0) != 0;
         fgFovDeg           = ReadIniDoubleW(iniPath, L"FGFovDeg", fgFovDeg);
@@ -2082,6 +2084,7 @@ static JsonValue HandleScanGameDir(const JsonValue& params) {
     cfgObj.Set("autoArm", JsonValue::MakeBool(autoArm));
     cfgObj.Set("pauseWhenUnfocused", JsonValue::MakeBool(pauseWhenUnfocused));
     cfgObj.Set("enhancedBarriers", JsonValue::MakeInt(enhancedBarriers));
+    cfgObj.Set("blockInGameDlssG", JsonValue::MakeBool(blockInGameDlssG));
     cfgObj.Set("depthInverted", JsonValue::MakeBool(depthInverted));
     cfgObj.Set("fgInvertMv", JsonValue::MakeBool(fgInvertMv));
     cfgObj.Set("fgFovDeg", JsonValue::MakeDouble(fgFovDeg));
@@ -2214,6 +2217,7 @@ static bool WriteXProcIni(
     std::wstring finalTarget = !targetExe.empty() ? targetExe : existingTarget;
     int rawEnh = (int)cfg.GetInt("enhancedBarriers", -1);
     int enhancedBarriers = (rawEnh < 0) ? defaultEnhancedBarriers : (rawEnh ? 1 : 0);
+    int blockInGameDlssG = cfg.GetBool("blockInGameDlssG", hasIni ? (ReadIniIntW(iniPath, L"BlockInGameDlssG", 1) != 0) : true) ? 1 : 0;
     int preset           = ClampInt((int)cfg.GetInt("preset", hasIni ? ReadIniIntW(iniPath, L"Preset", 1) : 1), 1, 2);
     double intensity     = cfg.GetDouble("intensity", hasIni ? ReadIniDoubleW(iniPath, L"Intensity", 1.20) : 1.20);
     double toneStrength  = cfg.GetDouble("toneStrength", hasIni ? ReadIniDoubleW(iniPath, L"ToneStrength", 0.60) : 0.60);
@@ -2247,6 +2251,7 @@ static bool WriteXProcIni(
     out += L"[XPROC]\r\n";
     out += L"TargetExe=" + finalTarget + L"\r\n";
     swprintf_s(numBuf, L"EnhancedBarriers=%d\r\n", enhancedBarriers); out += numBuf;
+    swprintf_s(numBuf, L"BlockInGameDlssG=%d\r\n", blockInGameDlssG); out += numBuf;
     swprintf_s(numBuf, L"WorkerGpuSubsys=0x%08X\r\n", subsys); out += numBuf;
     swprintf_s(numBuf, L"WorkerGpuBus=%d\r\n", bus); out += numBuf;
     swprintf_s(numBuf, L"WorkerGpuLuidLow=0x%08X\r\n", luid); out += numBuf;
@@ -4064,9 +4069,11 @@ static int RunE2ETest(const std::wstring& tempDirRaw, const std::wstring& report
 
         std::wstring iniPath = JoinPath(mockXinput, L"xproc\\xproc_mgpu.ini");
         int enhIni = ReadIniIntW(iniPath, L"EnhancedBarriers", -1);
+        int blkIni = ReadIniIntW(iniPath, L"BlockInGameDlssG", -1);
         int llmIni = ReadIniIntW(iniPath, L"LowLatencyMode", -1);
         int vsyncIni = ReadIniIntW(iniPath, L"Vsync", -1);
         check("xinput.deploy.enhancedBarriers0", enhIni == 0, "EnhancedBarriers=" + std::to_string(enhIni));
+        check("xinput.deploy.blockInGameDlssG1", blkIni == 1, "BlockInGameDlssG=" + std::to_string(blkIni));
         check("xinput.deploy.defaultVsync0", vsyncIni == 0, "Vsync=" + std::to_string(vsyncIni));
         check("xinput.deploy.lowLatencyMode1", llmIni == 1, "LowLatencyMode=" + std::to_string(llmIni));
         check("xinput.deploy.workerExists", FileExistsW(JoinPath(mockXinput, L"xproc\\nvngx.dll_xproc_worker.exe")));
