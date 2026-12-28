@@ -55,7 +55,7 @@
 // ============================================================================
 static constexpr wchar_t kWindowTitle[]     = L"DualGPU NeuralBridge";
 static constexpr wchar_t kWindowClass[]     = L"DualGPUNeuralBridgeWnd";
-static constexpr char    kAppVersion[]      = "0.5.0";
+static constexpr char    kAppVersion[]      = "0.6.0";
 static constexpr int     kInitWidthDip      = 1160;
 static constexpr int     kInitHeightDip     = 760;
 static constexpr int     kMinWidthDip       = 960;
@@ -1566,6 +1566,7 @@ struct Pe64ImportInfo {
     bool hasVersion = false;
     bool hasXinput14 = false;
     bool hasD3d12 = false;
+    bool hasVulkan = false;
 };
 
 static void InspectPe64Imports(
@@ -1624,6 +1625,7 @@ static void InspectPe64Imports(
                                     if (dllName == "version.dll") info.hasVersion = true;
                                     else if (dllName == "xinput1_4.dll") info.hasXinput14 = true;
                                     else if (dllName == "d3d12.dll") info.hasD3d12 = true;
+                                    else if (dllName == "vulkan-1.dll") info.hasVulkan = true;
 
                                     if (outLocalDeps && outLocalDeps->size() < 16 && !dllName.empty() &&
                                         !peDir.empty() && !seenDeps.count(dllName)) {
@@ -1659,7 +1661,70 @@ static bool HasD3d12ImportWithLocalDeps(const std::wstring& exePath) {
     return false;
 }
 
+static bool HasVulkanImportWithLocalDeps(const std::wstring& exePath, bool* outHasD3d12 = nullptr) {
+    Pe64ImportInfo info;
+    std::vector<std::wstring> localDeps;
+    InspectPe64Imports(exePath, info, &localDeps);
+    bool anyD3d12 = info.hasD3d12;
+    bool anyVulkan = info.hasVulkan;
+    for (const auto& depPath : localDeps) {
+        Pe64ImportInfo depInfo;
+        InspectPe64Imports(depPath, depInfo, nullptr);
+        anyD3d12 |= depInfo.hasD3d12;
+        anyVulkan |= depInfo.hasVulkan;
+    }
+    if (outHasD3d12) *outHasD3d12 = anyD3d12;
+    return anyVulkan;
+}
+
+static bool IsLikelyVulkanGameDir(const std::wstring& gameDir, const std::wstring& targetExe) {
+    if (gameDir.empty() || !DirExistsW(gameDir)) return false;
+
+    // Exclude directories containing D3D12 / Streamline interposer runtimes
+    if (FileExistsW(JoinPath(gameDir, L"sl.interposer.dll")) ||
+        FileExistsW(JoinPath(gameDir, L"d3d12.dll")) ||
+        FileExistsW(JoinPath(gameDir, L"d3d12core.dll"))) {
+        return false;
+    }
+
+    if (!targetExe.empty()) {
+        std::wstring exePath = JoinPath(gameDir, targetExe);
+        if (FileExistsW(exePath)) {
+            bool hasD3d12 = false;
+            const bool hasVulkan = HasVulkanImportWithLocalDeps(exePath, &hasD3d12);
+            if (hasD3d12) return false;
+            if (hasVulkan) return true;
+        }
+    }
+
+    if (FileExistsW(JoinPath(gameDir, L"vulkan-1.dll")) ||
+        FileExistsW(JoinPath(gameDir, L"amd_fidelityfx_loader_vk.dll"))) {
+        return true;
+    }
+
+    WIN32_FIND_DATAW fd = {};
+    HANDLE hFind = FindFirstFileW(JoinPath(gameDir, L"*_vk.dll").c_str(), &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {
+        bool foundVkDll = false;
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                foundVkDll = true;
+                break;
+            }
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+        if (foundVkDll) return true;
+    }
+    return false;
+}
+
 static std::string DetectPreferredProxyDll(const std::wstring& exePath) {
+    std::wstring gameDir = GetParentDir(exePath);
+    std::wstring exeName = GetBaseName(exePath);
+    if (IsLikelyVulkanGameDir(gameDir, exeName)) {
+        return "vulkan_layer";
+    }
+
     Pe64ImportInfo info;
     std::vector<std::wstring> localDeps;
 
@@ -1937,15 +2002,54 @@ static JsonValue HandleScanGameDir(const JsonValue& params) {
         if (nonLaunchers.size() == 1) {
             defaultTargetExe = nonLaunchers[0]->name;
         } else if (nonLaunchers.size() > 1) {
-            bool bestIsD3d12 = false;
+            auto endsWithNoCase = [](const std::wstring& s, const wchar_t* suf) -> bool {
+                size_t sl = wcslen(suf);
+                return s.size() > sl && _wcsicmp(s.c_str() + s.size() - sl, suf) == 0;
+            };
+            auto hasMatchingGameVariant = [&](const std::wstring& exeName) -> bool {
+                if (!endsWithNoCase(exeName, L".exe")) return false;
+                if (endsWithNoCase(exeName, L"-game.exe") || endsWithNoCase(exeName, L"_game.exe")) return false;
+                std::wstring stem = exeName.substr(0, exeName.size() - 4);
+                std::wstring dashVar = stem + L"-game.exe";
+                std::wstring undVar  = stem + L"_game.exe";
+                for (const ExeFileEntry* other : nonLaunchers) {
+                    if (_wcsicmp(other->name.c_str(), dashVar.c_str()) == 0 ||
+                        _wcsicmp(other->name.c_str(), undVar.c_str()) == 0) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            bool bestNotWrapper = false;
+            bool bestIsApi = false;
+            bool bestIsGameSuffix = false;
             uint64_t bestSz = 0;
             for (const ExeFileEntry* ep : nonLaunchers) {
-                bool isD3d12 = HasD3d12ImportWithLocalDeps(JoinPath(gameDir, ep->name));
-                if (defaultTargetExe.empty() ||
-                    (isD3d12 && !bestIsD3d12) ||
-                    (isD3d12 == bestIsD3d12 && ep->size > bestSz)) {
+                std::wstring fullExe = JoinPath(gameDir, ep->name);
+                bool hasD3d = false;
+                bool hasVk = HasVulkanImportWithLocalDeps(fullExe, &hasD3d);
+                bool isApi = hasD3d || hasVk;
+                bool notWrapper = !hasMatchingGameVariant(ep->name);
+                bool isGameSuffix = endsWithNoCase(ep->name, L"-game.exe") || endsWithNoCase(ep->name, L"_game.exe");
+
+                bool better = defaultTargetExe.empty();
+                if (!better) {
+                    if (notWrapper != bestNotWrapper) {
+                        better = notWrapper;
+                    } else if (isApi != bestIsApi) {
+                        better = isApi;
+                    } else if (isGameSuffix != bestIsGameSuffix) {
+                        better = isGameSuffix;
+                    } else {
+                        better = (ep->size > bestSz);
+                    }
+                }
+                if (better) {
                     defaultTargetExe = ep->name;
-                    bestIsD3d12 = isD3d12;
+                    bestNotWrapper = notWrapper;
+                    bestIsApi = isApi;
+                    bestIsGameSuffix = isGameSuffix;
                     bestSz = ep->size;
                 }
             }
@@ -1968,6 +2072,7 @@ static JsonValue HandleScanGameDir(const JsonValue& params) {
         if (JsonParser(mText).Parse(mJson, perr)) {
             manifestMode = mJson.GetString("mode");
             manifestProxyDll = mJson.GetString("proxyDllName");
+            if (manifestProxyDll.empty()) manifestProxyDll = mJson.GetString("proxyDll");
         }
     }
 
@@ -2095,9 +2200,16 @@ static JsonValue HandleScanGameDir(const JsonValue& params) {
     cfgObj.Set("snippetPath", JsonValue::MakeWideString(snippetPath));
     cfgObj.Set("dlssgPath", JsonValue::MakeWideString(dlssgPath));
 
+    bool isVulkanGame = IsLikelyVulkanGameDir(gameDir, defaultTargetExe);
+    if (isVulkanGame) {
+        type = "vulkan_dlss";
+    }
+
     std::string preferredProxy = !manifestProxyDll.empty()
         ? manifestProxyDll
-        : (!defaultTargetExe.empty() ? DetectPreferredProxyDll(JoinPath(gameDir, defaultTargetExe)) : "version.dll");
+        : (isVulkanGame
+            ? "vulkan_layer"
+            : (!defaultTargetExe.empty() ? DetectPreferredProxyDll(JoinPath(gameDir, defaultTargetExe)) : "version.dll"));
 
     DeploymentInspection insp = InspectDgnbDeployment(gameDir, defaultTargetExe, preferredProxy);
     std::string proxyDll = !insp.proxyDll.empty() ? insp.proxyDll : preferredProxy;
@@ -2453,6 +2565,30 @@ static JsonValue DeploymentInspectionToJson(const DeploymentInspection& insp) {
     return obj;
 }
 
+static constexpr wchar_t kVkImplicitLayersSubkey[] = L"Software\\Khronos\\Vulkan\\ImplicitLayers";
+
+static bool IsVkLayerRegisteredEnabledW(const std::wstring& jsonPath) {
+    if (jsonPath.empty()) return false;
+    UniqueRegKey rk;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kVkImplicitLayersSubkey, 0, KEY_READ, &rk.k) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD type = 0, val = 1, bytes = sizeof(val);
+    if (RegQueryValueExW(rk.k, jsonPath.c_str(), nullptr, &type, (LPBYTE)&val, &bytes) != ERROR_SUCCESS) {
+        return false;
+    }
+    return (type == REG_DWORD && bytes == sizeof(DWORD) && val == 0);
+}
+
+static bool UnregisterVkLayerJsonW(const std::wstring& jsonPath) {
+    if (jsonPath.empty()) return false;
+    UniqueRegKey rk;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kVkImplicitLayersSubkey, 0, KEY_WRITE, &rk.k) != ERROR_SUCCESS) {
+        return false;
+    }
+    return RegDeleteValueW(rk.k, jsonPath.c_str()) == ERROR_SUCCESS;
+}
+
 static DeploymentInspection InspectDgnbDeployment(
     const std::wstring& gameDir,
     const std::wstring& targetExe,
@@ -2469,6 +2605,7 @@ static DeploymentInspection InspectDgnbDeployment(
 
     std::string manifestProxy;
     std::wstring manifestTarget;
+    std::wstring manifestVkJson;
     insp.manifestPresent = FileExistsW(manifestPath);
     if (insp.manifestPresent) {
         std::string mText = ReadTextFileAsUtf8(manifestPath);
@@ -2476,7 +2613,9 @@ static DeploymentInspection InspectDgnbDeployment(
         std::string perr;
         if (JsonParser(mText).Parse(mJson, perr)) {
             manifestProxy = mJson.GetString("proxyDllName");
+            if (manifestProxy.empty()) manifestProxy = mJson.GetString("proxyDll");
             manifestTarget = mJson.GetWideString("targetExe");
+            manifestVkJson = mJson.GetWideString("vkLayerJsonPath");
         }
     }
 
@@ -2501,12 +2640,17 @@ static DeploymentInspection InspectDgnbDeployment(
     insp.targetExe = effTargetExe;
 
     std::wstring exeDir = GetExeDirW();
-    std::wstring srcVer = JoinPath(exeDir, L"core\\xproc_proxy_version.dll");
-    std::wstring srcXin = JoinPath(exeDir, L"core\\xproc_proxy_xinput.dll");
+    std::wstring srcVer     = JoinPath(exeDir, L"core\\xproc_proxy_version.dll");
+    std::wstring srcXin     = JoinPath(exeDir, L"core\\xproc_proxy_xinput.dll");
+    std::wstring srcVkLayer = JoinPath(exeDir, L"core\\xproc_vk_layer.dll");
+    std::wstring vkLayerDll = JoinPath(xprocDir, L"xproc_vk_layer.dll");
+    std::wstring vkLayerJson = !manifestVkJson.empty() ? manifestVkJson : JoinPath(xprocDir, L"xproc_vk_layer.json");
 
     std::string effectiveProxy;
-    if (manifestProxy == "version.dll" || manifestProxy == "xinput1_4.dll") {
+    if (manifestProxy == "version.dll" || manifestProxy == "xinput1_4.dll" || manifestProxy == "vulkan_layer") {
         effectiveProxy = manifestProxy;
+    } else if (FileExistsW(vkLayerDll)) {
+        effectiveProxy = "vulkan_layer";
     } else if (FileExistsW(JoinPath(gameDir, L"version.dll")) &&
                IsOurBridgeProxy(JoinPath(gameDir, L"version.dll"), srcVer)) {
         effectiveProxy = "version.dll";
@@ -2520,11 +2664,22 @@ static DeploymentInspection InspectDgnbDeployment(
     }
     insp.proxyDll = effectiveProxy;
 
-    std::wstring srcProxy = (effectiveProxy == "xinput1_4.dll") ? srcXin : srcVer;
-    std::wstring dstProxy = JoinPath(gameDir, Utf8ToWide(effectiveProxy));
-    insp.proxyPresent = FileExistsW(dstProxy);
-    insp.proxyIsDgnb = insp.proxyPresent && IsOurBridgeProxy(dstProxy, srcProxy);
-    insp.proxyUpToDate = insp.proxyIsDgnb && FileExistsW(srcProxy) && FilesAreByteEqual(dstProxy, srcProxy);
+    bool anyVkLayerArtifact = false;
+    if (effectiveProxy == "vulkan_layer") {
+        bool dllOk  = FileExistsW(vkLayerDll);
+        bool jsonOk = FileExistsW(vkLayerJson);
+        bool regOk  = IsVkLayerRegisteredEnabledW(vkLayerJson);
+        anyVkLayerArtifact = dllOk || jsonOk || regOk;
+        insp.proxyPresent  = dllOk;
+        insp.proxyIsDgnb   = dllOk && jsonOk && regOk;
+        insp.proxyUpToDate = insp.proxyIsDgnb && FileExistsW(srcVkLayer) && FilesAreByteEqual(vkLayerDll, srcVkLayer);
+    } else {
+        std::wstring srcProxy = (effectiveProxy == "xinput1_4.dll") ? srcXin : srcVer;
+        std::wstring dstProxy = JoinPath(gameDir, Utf8ToWide(effectiveProxy));
+        insp.proxyPresent = FileExistsW(dstProxy);
+        insp.proxyIsDgnb = insp.proxyPresent && IsOurBridgeProxy(dstProxy, srcProxy);
+        insp.proxyUpToDate = insp.proxyIsDgnb && FileExistsW(srcProxy) && FilesAreByteEqual(dstProxy, srcProxy);
+    }
 
     std::wstring srcWorker = JoinPath(exeDir, L"core\\nvngx.dll_xproc_worker.exe");
     std::wstring dstWorker = JoinPath(xprocDir, L"nvngx.dll_xproc_worker.exe");
@@ -2550,7 +2705,7 @@ static DeploymentInspection InspectDgnbDeployment(
     }
 
     bool coreInstalled = insp.proxyIsDgnb && insp.workerPresent && insp.iniPresent;
-    bool anyArtifact   = insp.proxyIsDgnb || insp.workerPresent || insp.manifestPresent || insp.iniPresent;
+    bool anyArtifact   = insp.proxyIsDgnb || anyVkLayerArtifact || insp.workerPresent || insp.manifestPresent || insp.iniPresent;
     if (!anyArtifact) {
         insp.status = "not_deployed";
         insp.deployed = false;
@@ -2604,19 +2759,32 @@ static bool HandleDeployBridge(const JsonValue& params, JsonValue& outData, std:
     std::wstring exeDir = GetExeDirW();
     std::wstring srcWorker = JoinPath(exeDir, L"core\\nvngx.dll_xproc_worker.exe");
     std::string reqProxy = params.GetString("proxyDll");
-    std::string proxyDllName = (reqProxy == "version.dll" || reqProxy == "xinput1_4.dll")
-        ? reqProxy
-        : DetectPreferredProxyDll(JoinPath(gameDir, targetExe));
-    std::wstring srcProducer = (proxyDllName == "version.dll")
-        ? JoinPath(exeDir, L"core\\xproc_proxy_version.dll")
-        : JoinPath(exeDir, L"core\\xproc_proxy_xinput.dll");
+    std::string proxyDllName;
+    if (reqProxy == "version.dll" || reqProxy == "xinput1_4.dll" || reqProxy == "vulkan_layer") {
+        proxyDllName = reqProxy;
+    } else if (mode == "vulkan_dlss") {
+        proxyDllName = "vulkan_layer";
+    } else {
+        proxyDllName = DetectPreferredProxyDll(JoinPath(gameDir, targetExe));
+    }
+
+    std::wstring srcProducer;
+    if (proxyDllName == "vulkan_layer") {
+        srcProducer = JoinPath(exeDir, L"core\\xproc_vk_layer.dll");
+    } else if (proxyDllName == "version.dll") {
+        srcProducer = JoinPath(exeDir, L"core\\xproc_proxy_version.dll");
+    } else {
+        srcProducer = JoinPath(exeDir, L"core\\xproc_proxy_xinput.dll");
+    }
 
     if (!FileExistsW(srcWorker)) {
         errOut = "Missing core worker binary: " + WideToUtf8(srcWorker);
         return false;
     }
     if (!FileExistsW(srcProducer)) {
-        errOut = "Missing core producer DLL: " + WideToUtf8(srcProducer);
+        errOut = (proxyDllName == "vulkan_layer")
+            ? ("Missing core Vulkan layer binary: " + WideToUtf8(srcProducer))
+            : ("Missing core producer DLL: " + WideToUtf8(srcProducer));
         return false;
     }
 
@@ -2738,26 +2906,99 @@ static bool HandleDeployBridge(const JsonValue& params, JsonValue& outData, std:
     }
     createdFiles.push_back(dstWorker);
 
-    std::wstring proxyWide = Utf8ToWide(proxyDllName);
-    std::wstring dstProxy = JoinPath(gameDir, proxyWide);
-    std::wstring bakProxy = dstProxy + L".orig_bak";
-    if (FileExistsW(dstProxy) && !FileExistsW(bakProxy) && preservedProxyBackup.empty()) {
-        if (!IsOurBridgeProxy(dstProxy, srcProducer)) {
-            if (!MoveFileExW(dstProxy.c_str(), bakProxy.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                errOut = "Failed to back up existing " + proxyDllName + ": Win32 error " + std::to_string(GetLastError());
-                return false;
+    std::wstring vkLayerJsonPath;
+    if (proxyDllName == "vulkan_layer") {
+        // Clean up / restore any previously injected DGNB proxy DLL in gameDir
+        const std::pair<const wchar_t*, const wchar_t*> kOldProxies[] = {
+            { L"version.dll",   L"core\\xproc_proxy_version.dll" },
+            { L"xinput1_4.dll", L"core\\xproc_proxy_xinput.dll" }
+        };
+        for (const auto& op : kOldProxies) {
+            std::wstring oldSrc = JoinPath(exeDir, op.second);
+            std::wstring oldDst = JoinPath(gameDir, op.first);
+            std::wstring oldBak = oldDst + L".orig_bak";
+            if (FileExistsW(oldDst) && (FileExistsW(oldBak) || (FileExistsW(oldSrc) && IsOurBridgeProxy(oldDst, oldSrc)))) {
+                DeleteFileW(oldDst.c_str());
             }
+            if (FileExistsW(oldBak)) {
+                MoveFileExW(oldBak.c_str(), oldDst.c_str(), MOVEFILE_REPLACE_EXISTING);
+            }
+        }
+        preservedProxyBackup.clear();
+
+        std::wstring dstVkLayer = JoinPath(xprocDir, L"xproc_vk_layer.dll");
+        if (!CopyFileW(srcProducer.c_str(), dstVkLayer.c_str(), FALSE)) {
+            errOut = "Failed to copy xproc_vk_layer.dll (is the game running?): Win32 error " + std::to_string(GetLastError());
+            return false;
+        }
+        createdFiles.push_back(dstVkLayer);
+
+        vkLayerJsonPath = JoinPath(xprocDir, L"xproc_vk_layer.json");
+        JsonValue disableEnv = JsonValue::MakeObject();
+        disableEnv.Set("DISABLE_DGNB_VK_LAYER", JsonValue::MakeString("1"));
+        JsonValue functionsObj = JsonValue::MakeObject();
+        functionsObj.Set("vkNegotiateLoaderLayerInterfaceVersion", JsonValue::MakeString("vkNegotiateLoaderLayerInterfaceVersion"));
+        functionsObj.Set("vkGetInstanceProcAddr", JsonValue::MakeString("vkGetInstanceProcAddr"));
+        functionsObj.Set("vkGetDeviceProcAddr", JsonValue::MakeString("vkGetDeviceProcAddr"));
+        JsonValue layerObj = JsonValue::MakeObject();
+        layerObj.Set("name", JsonValue::MakeString("VK_LAYER_DGNB_xproc_bridge"));
+        layerObj.Set("type", JsonValue::MakeString("GLOBAL"));
+        layerObj.Set("library_path", JsonValue::MakeString(".\\xproc_vk_layer.dll"));
+        layerObj.Set("api_version", JsonValue::MakeString("1.3.0"));
+        layerObj.Set("implementation_version", JsonValue::MakeString("1"));
+        layerObj.Set("description", JsonValue::MakeString("DualGPU-NeuralBridge Cross-Process Vulkan Producer Layer"));
+        layerObj.Set("functions", std::move(functionsObj));
+        layerObj.Set("disable_environment", std::move(disableEnv));
+
+        JsonValue vkManifest = JsonValue::MakeObject();
+        vkManifest.Set("file_format_version", JsonValue::MakeString("1.1.2"));
+        vkManifest.Set("layer", std::move(layerObj));
+
+        if (!WriteUtf8File(vkLayerJsonPath, vkManifest.Dump(2))) {
+            errOut = "Failed to write xproc_vk_layer.json";
+            return false;
+        }
+        createdFiles.push_back(vkLayerJsonPath);
+
+        UniqueRegKey rkVk;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, kVkImplicitLayersSubkey, 0, nullptr, 0, KEY_WRITE, nullptr, &rkVk.k, nullptr) != ERROR_SUCCESS) {
+            errOut = "Failed to open HKCU Vulkan ImplicitLayers registry key for writing.";
+            return false;
+        }
+        DWORD zeroVal = 0;
+        if (RegSetValueExW(rkVk.k, vkLayerJsonPath.c_str(), 0, REG_DWORD, (const BYTE*)&zeroVal, sizeof(zeroVal)) != ERROR_SUCCESS) {
+            errOut = "Failed to register Vulkan ImplicitLayer in HKCU.";
+            return false;
+        }
+    } else {
+        // Ensure no stale Vulkan layer registration remains if switching from Vulkan -> D3D12
+        std::wstring staleVkJson = JoinPath(xprocDir, L"xproc_vk_layer.json");
+        std::wstring staleVkDll  = JoinPath(xprocDir, L"xproc_vk_layer.dll");
+        UnregisterVkLayerJsonW(staleVkJson);
+        if (FileExistsW(staleVkJson)) DeleteFileW(staleVkJson.c_str());
+        if (FileExistsW(staleVkDll))  DeleteFileW(staleVkDll.c_str());
+
+        std::wstring proxyWide = Utf8ToWide(proxyDllName);
+        std::wstring dstProxy = JoinPath(gameDir, proxyWide);
+        std::wstring bakProxy = dstProxy + L".orig_bak";
+        if (FileExistsW(dstProxy) && !FileExistsW(bakProxy) && preservedProxyBackup.empty()) {
+            if (!IsOurBridgeProxy(dstProxy, srcProducer)) {
+                if (!MoveFileExW(dstProxy.c_str(), bakProxy.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                    errOut = "Failed to back up existing " + proxyDllName + ": Win32 error " + std::to_string(GetLastError());
+                    return false;
+                }
+                preservedProxyBackup = WideToUtf8(bakProxy);
+            }
+        } else if (FileExistsW(bakProxy) && preservedProxyBackup.empty()) {
             preservedProxyBackup = WideToUtf8(bakProxy);
         }
-    } else if (FileExistsW(bakProxy) && preservedProxyBackup.empty()) {
-        preservedProxyBackup = WideToUtf8(bakProxy);
-    }
 
-    if (!CopyFileW(srcProducer.c_str(), dstProxy.c_str(), FALSE)) {
-        errOut = "Failed to copy " + proxyDllName + " (is the game running?): Win32 error " + std::to_string(GetLastError());
-        return false;
+        if (!CopyFileW(srcProducer.c_str(), dstProxy.c_str(), FALSE)) {
+            errOut = "Failed to copy " + proxyDllName + " (is the game running?): Win32 error " + std::to_string(GetLastError());
+            return false;
+        }
+        createdFiles.push_back(dstProxy);
     }
-    createdFiles.push_back(dstProxy);
     std::wstring launchTarget = JoinPath(gameDir, targetExe);
 
     // Shield in-game Streamline sl.dlss_g.dll (prevents headless Game GPU crash & double-FG)
@@ -2845,6 +3086,10 @@ static bool HandleDeployBridge(const JsonValue& params, JsonValue& outData, std:
     manifest.Set("mode", JsonValue::MakeString(mode));
     manifest.Set("targetExe", JsonValue::MakeWideString(targetExe));
     manifest.Set("proxyDllName", JsonValue::MakeString(proxyDllName));
+    manifest.Set("proxyDll", JsonValue::MakeString(proxyDllName));
+    if (!vkLayerJsonPath.empty()) {
+        manifest.Set("vkLayerJsonPath", JsonValue::MakeWideString(vkLayerJsonPath));
+    }
     manifest.Set("proxyBackup", JsonValue::MakeString(preservedProxyBackup));
     manifest.Set("disabledDlssGBackups", std::move(dlssgBackupsArr));
     manifest.Set("createdFiles", std::move(createdArr));
@@ -2862,6 +3107,9 @@ static bool HandleDeployBridge(const JsonValue& params, JsonValue& outData, std:
     outData.Set("deployed", JsonValue::MakeBool(true));
     outData.Set("mode", JsonValue::MakeString(mode));
     outData.Set("proxyDll", JsonValue::MakeString(proxyDllName));
+    if (!vkLayerJsonPath.empty()) {
+        outData.Set("vkLayerJsonPath", JsonValue::MakeWideString(vkLayerJsonPath));
+    }
     outData.Set("disabledInGameDlssGCount", JsonValue::MakeInt((int)preservedDlssGBackups.size()));
     outData.Set("iniPath", JsonValue::MakeWideString(iniPath));
     outData.Set("registryKeys", std::move(regKeysArr));
@@ -2890,7 +3138,17 @@ static bool HandleUninstallBridge(const JsonValue& params, JsonValue& outData, s
     std::vector<std::wstring> restoredFiles;
     int restoredRegCount = 0;
 
+    std::wstring vkLayerJsonFallback = JoinPath(xprocDir, L"xproc_vk_layer.json");
     if (hasManifest) {
+        std::wstring vkJsonFromManifest = manifest.GetWideString("vkLayerJsonPath");
+        if (!vkJsonFromManifest.empty() && UnregisterVkLayerJsonW(vkJsonFromManifest)) {
+            ++restoredRegCount;
+        }
+        if (ToLowerWide(vkJsonFromManifest) != ToLowerWide(vkLayerJsonFallback) &&
+            UnregisterVkLayerJsonW(vkLayerJsonFallback)) {
+            ++restoredRegCount;
+        }
+
         // Delete created files (except manifest until end)
         const JsonValue* cf = manifest.Find("createdFiles");
         if (cf && cf->type == JsonValue::Type::Array) {
@@ -2953,6 +3211,9 @@ static bool HandleUninstallBridge(const JsonValue& params, JsonValue& outData, s
             }
         }
     } else {
+        if (UnregisterVkLayerJsonW(vkLayerJsonFallback)) {
+            ++restoredRegCount;
+        }
         // Best-effort cleanup if manifest is missing
         const std::pair<const wchar_t*, const wchar_t*> kProxyFallbacks[] = {
             { L"xinput1_4.dll", L"core\\xproc_proxy_xinput.dll" },
@@ -2988,6 +3249,8 @@ static bool HandleUninstallBridge(const JsonValue& params, JsonValue& outData, s
     // Ensure known xproc binaries/config are removed
     const wchar_t* knownXprocFiles[] = {
         L"nvngx.dll_xproc_worker.exe",
+        L"xproc_vk_layer.dll",
+        L"xproc_vk_layer.json",
         L"xproc_mgpu.ini",
         L"bridge_manifest.json",
         L"nvml_test.txt"
@@ -3470,6 +3733,27 @@ static JsonValue HandleScanDeployedGames() {
                 std::wstring parent = GetParentDir(fullExe);
                 std::wstring exeBase = GetBaseName(fullExe);
                 addCandidate(parent, exeBase);
+            }
+        }
+    }
+
+    // Source A2: HKCU\Software\Khronos\Vulkan\ImplicitLayers
+    {
+        UniqueRegKey rk;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, kVkImplicitLayersSubkey, 0, KEY_READ, &rk.k) == ERROR_SUCCESS) {
+            for (DWORD idx = 0; ; ++idx) {
+                wchar_t valName[1024] = {};
+                DWORD valLen = (DWORD)(sizeof(valName) / sizeof(valName[0]));
+                LONG er = RegEnumValueW(rk.k, idx, valName, &valLen, nullptr, nullptr, nullptr, nullptr);
+                if (er == ERROR_NO_MORE_ITEMS) break;
+                if (er != ERROR_SUCCESS) continue;
+                std::wstring jsonPath = NormalizeSlashesAndTrim(std::wstring(valName, valLen));
+                if (ToLowerWide(GetBaseName(jsonPath)) == L"xproc_vk_layer.json") {
+                    std::wstring xpDir = GetParentDir(jsonPath);
+                    if (ToLowerWide(GetBaseName(xpDir)) == L"xproc") {
+                        addCandidate(GetParentDir(xpDir), L"");
+                    }
+                }
             }
         }
     }
@@ -4212,6 +4496,69 @@ static int RunE2ETest(const std::wstring& tempDirRaw, const std::wstring& report
         check("nested.uninstall.registryRestored", !RegValueExistsW(HKEY_CURRENT_USER, kGpuPrefSubkey, mainExe.c_str()));
 
         DeleteDirRecursiveW(mockAaa);
+    }
+
+    // ---- (c) Vulkan Implicit Layer E2E ----
+    {
+        std::wstring mockVk = JoinPath(tempDir, L"mock_vk_game");
+        DeleteDirRecursiveW(mockVk);
+        EnsureDirRecursiveW(mockVk);
+
+        std::wstring vkExePath = JoinPath(mockVk, L"SampleVkGame.exe");
+        std::wstring vkLoaderDll = JoinPath(mockVk, L"amd_fidelityfx_loader_vk.dll");
+        WriteUtf8File(vkExePath, "MZ_DUMMY_VK_GAME");
+        WriteUtf8File(vkLoaderDll, "MZ_DUMMY_VK_RUNTIME");
+
+        JsonValue scanParams = JsonValue::MakeObject();
+        scanParams.Set("path", JsonValue::MakeWideString(mockVk));
+        JsonValue scanRes = HandleScanGameDir(scanParams);
+        check("vk_layer.scan.valid", scanRes.GetBool("valid", false));
+        check("vk_layer.scan.typeVulkan", scanRes.GetString("type") == "vulkan_dlss", scanRes.GetString("type"));
+        check("vk_layer.scan.proxyVulkanLayer", scanRes.GetString("proxyDll") == "vulkan_layer", scanRes.GetString("proxyDll"));
+
+        JsonValue deployCfg = JsonValue::MakeObject();
+        deployCfg.Set("fgMulti", JsonValue::MakeInt(2));
+        JsonValue deployParams = JsonValue::MakeObject();
+        deployParams.Set("gameDir", JsonValue::MakeWideString(mockVk));
+        deployParams.Set("mode", JsonValue::MakeString("vulkan_dlss"));
+        deployParams.Set("proxyDll", JsonValue::MakeString("vulkan_layer"));
+        deployParams.Set("targetExe", JsonValue::MakeString("SampleVkGame.exe"));
+        deployParams.Set("gameGpuIndex", JsonValue::MakeInt(recGame));
+        deployParams.Set("workerGpuIndex", JsonValue::MakeInt(recWorker));
+        deployParams.Set("config", std::move(deployCfg));
+
+        JsonValue deployOut;
+        std::string deployErr;
+        bool deployOk = HandleDeployBridge(deployParams, deployOut, deployErr);
+        check("vk_layer.deploy.ok", deployOk && deployOut.GetBool("deployed", false), deployErr);
+        check("vk_layer.deploy.proxyDll", deployOut.GetString("proxyDll") == "vulkan_layer", deployOut.GetString("proxyDll"));
+
+        std::wstring vkDllOut = JoinPath(mockVk, L"xproc\\xproc_vk_layer.dll");
+        std::wstring vkJsonOut = JoinPath(mockVk, L"xproc\\xproc_vk_layer.json");
+        check("vk_layer.deploy.dllExists", FileExistsW(vkDllOut));
+        check("vk_layer.deploy.jsonExists", FileExistsW(vkJsonOut));
+        check("vk_layer.deploy.noVersionOrXinput",
+              !FileExistsW(JoinPath(mockVk, L"version.dll")) && !FileExistsW(JoinPath(mockVk, L"xinput1_4.dll")));
+        check("vk_layer.deploy.vkRegistrySet", IsVkLayerRegisteredEnabledW(vkJsonOut));
+
+        DeploymentInspection insp = InspectDgnbDeployment(mockVk, L"SampleVkGame.exe", "vulkan_layer");
+        check("vk_layer.inspect.deployedLatest",
+              insp.deployed && insp.status == "deployed_latest" && insp.proxyDll == "vulkan_layer",
+              insp.status + "/" + insp.proxyDll);
+
+        JsonValue uninstParams = JsonValue::MakeObject();
+        uninstParams.Set("gameDir", JsonValue::MakeWideString(mockVk));
+        JsonValue uninstOut;
+        std::string uninstErr;
+        bool uninstOk = HandleUninstallBridge(uninstParams, uninstOut, uninstErr);
+        check("vk_layer.uninstall.ok", uninstOk && uninstOut.GetBool("uninstalled", false), uninstErr);
+        check("vk_layer.uninstall.dllRemoved", !FileExistsW(vkDllOut));
+        check("vk_layer.uninstall.jsonRemoved", !FileExistsW(vkJsonOut));
+        check("vk_layer.uninstall.xprocRemoved", !DirExistsW(JoinPath(mockVk, L"xproc")));
+        check("vk_layer.uninstall.vkRegistryCleared", !RegValueExistsW(HKEY_CURRENT_USER, kVkImplicitLayersSubkey, vkJsonOut.c_str()));
+        check("vk_layer.uninstall.gpuRegistryCleared", !RegValueExistsW(HKEY_CURRENT_USER, kGpuPrefSubkey, vkExePath.c_str()));
+
+        DeleteDirRecursiveW(mockVk);
     }
 
     bool allPassed = (failedCount == 0);

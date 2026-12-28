@@ -1,0 +1,5 @@
+LIBRARY xproc_vk_layer
+EXPORTS
+    vkNegotiateLoaderLayerInterfaceVersion @1
+    vkGetInstanceProcAddr                  @2
+    vkGetDeviceProcAddr                    @3

@@ -1395,7 +1395,7 @@
       </div>
       <div>
         <div class="brand-title">NeuralBridge</div>
-        <div class="brand-sub" id="sidebarVersion">v0.5.0 · DUAL-GPU</div>
+        <div class="brand-sub" id="sidebarVersion">v0.6.0 · DUAL-GPU</div>
       </div>
     </div>
 
@@ -1939,7 +1939,7 @@
             </div>
             <div class="about-box" style="display:flex;justify-content:space-between;align-items:center;">
               <span data-i18n="about_ver_label">控制端版本</span>
-              <span class="chip" id="aboutVersionVal">v0.5.0</span>
+              <span class="chip" id="aboutVersionVal">v0.6.0</span>
             </div>
           </div>
         </div>
@@ -2119,7 +2119,8 @@ const I18N = {
     view_input: '原始输入',
     barrier_auto: 'Barriers: Auto (-1)',
     barrier_enh: 'Barriers: Enhanced (1)',
-    barrier_leg: 'Barriers: Legacy (0)'
+    barrier_leg: 'Barriers: Legacy (0)',
+    api_vulkan_dlss: 'Vulkan + DLSS'
   },
   en: {
     nav_deploy: 'Quick Deploy',
@@ -2276,7 +2277,8 @@ const I18N = {
     view_input: 'Raw Input',
     barrier_auto: 'Barriers: Auto (-1)',
     barrier_enh: 'Barriers: Enhanced (1)',
-    barrier_leg: 'Barriers: Legacy (0)'
+    barrier_leg: 'Barriers: Legacy (0)',
+    api_vulkan_dlss: 'Vulkan + DLSS'
   }
 };
 
@@ -2382,21 +2384,23 @@ function mockRpc(method, params) {
           display: { width: 3840, height: 2160, refreshHz: 144, recommendedLimitHz: 140 },
           recommendedGameGpuIndex: 0,
           recommendedWorkerGpuIndex: 1,
-          appVersion: '0.5.0'
+          appVersion: '0.6.0'
         });
       } else if (method === 'scanGameDir') {
         const p = params.path || 'C:\\Games\\Sample D3D12 Game';
         const needsBin = !/bin\\x64/i.test(p) && !/binaries\\win64/i.test(p);
         const resolvedPath = needsBin ? (p.replace(/[\\/]+$/, '') + '\\bin\\x64') : p;
         const useXinput = /xinput/i.test(p);
-        const proxyDll = useXinput ? 'xinput1_4.dll' : 'version.dll';
+        const useVulkan = /vulkan/i.test(p);
+        const proxyDll = useVulkan ? 'vulkan_layer' : (useXinput ? 'xinput1_4.dll' : 'version.dll');
+        const gameType = useVulkan ? 'vulkan_dlss' : 'd3d12_dlss';
         const isDep = STATE.mockDeployedGames.some((g) => g.gameDir.toLowerCase() === resolvedPath.toLowerCase());
         resolve({
           valid: true,
           path: resolvedPath,
           resolvedFromRoot: needsBin,
           proxyDll,
-          type: 'custom',
+          type: gameType,
           executables: ['SampleGame.exe'],
           defaultTargetExe: 'SampleGame.exe',
           recommendedEnhancedBarriers: -1,
@@ -2613,7 +2617,7 @@ const TIPS = {
     btn_rescan: {
       title: '重新扫描目录与部署状态',
       badge: '只读体检',
-      body: '重新识别游戏主程序、推荐代理 DLL（version.dll / xinput1_4.dll）、D3D12 屏障模式、本地 NGX DLL 版本及当前 DGNB 5 项部署健康度。'
+      body: '重新识别游戏主程序、推荐注入方式（version.dll / xinput1_4.dll / Vulkan Layer）、D3D12 屏障模式、本地 NGX DLL 版本及当前 DGNB 5 项部署健康度。'
     },
     deploy_state: {
       title: '当前目录部署状态',
@@ -2621,9 +2625,9 @@ const TIPS = {
       body: '「已部署 · 最新」表示组件齐全且与本控制端一致；「需更新」表示存在旧版二进制或缺少项；「部署不完整」表示部分文件或注册表绑定缺失。'
     },
     proxy_chip: {
-      title: '注入代理 DLL 类型',
+      title: '注入代理 / 拦截层类型',
       badge: '自动识别',
-      body: '根据目标 EXE 的 PE 导入表自动决定注入 version.dll（适用于 Streamline 2.x 及多数 3A 游戏）或 xinput1_4.dll（兼容直接导入 XInput 的游戏）。'
+      body: '根据目标 EXE 导入表与目录运行库自动选择 version.dll（Streamline 2.x 及多数 D3D12 游戏）、xinput1_4.dll（XInput 游戏）或 Vulkan Layer (Implicit)（纯 Vulkan + DLSS 游戏）。'
     },
     barrier_chip: {
       title: 'D3D12 资源屏障推荐模式',
@@ -2639,8 +2643,8 @@ const TIPS = {
       body: '若自动列表未包含您的游戏主程序，可直接浏览磁盘选中对应的 .exe 文件。'
     },
     chk_proxy: {
-      title: '代理 DLL 体检',
-      body: '检查目标目录中的 version.dll / xinput1_4.dll 是否为本工具生成且哈希与当前 dist\\core 一致；若显示旧版，重新点击「一键部署」即可无缝更新。'
+      title: '代理 DLL / Vulkan Layer 体检',
+      body: '检查目标目录中的 version.dll / xinput1_4.dll 或 xproc\\xproc_vk_layer.dll（含清单与 HKCU ImplicitLayers 注册表）是否为本工具生成且与当前 dist\\core 一致；若显示旧版，重新点击「一键部署」即可无缝更新。'
     },
     chk_worker: {
       title: '副卡 Worker 体检',
@@ -3027,7 +3031,7 @@ const TIPS = {
     btn_rescan: {
       title: 'Rescan Directory & Health',
       badge: 'Read-Only',
-      body: 'Re-detects target executables, recommended proxy DLL (version.dll / xinput1_4.dll), D3D12 barrier mode, local NGX DLL versions, and the 5-item DGNB deployment check.'
+      body: 'Re-detects target executables, recommended bridge mode (version.dll / xinput1_4.dll / Vulkan Layer), D3D12 barrier mode, local NGX DLL versions, and the 5-item DGNB deployment check.'
     },
     deploy_state: {
       title: 'Deployment Health Status',
@@ -3035,9 +3039,9 @@ const TIPS = {
       body: 'Deployed · Latest means all binaries and bindings match this controller; Update Ready means an older file is present; Partial / Broken means some components are missing.'
     },
     proxy_chip: {
-      title: 'Injected Proxy DLL Type',
+      title: 'Bridge Injection / Layer Mode',
       badge: 'Auto-Detected',
-      body: 'Inspects the target EXE import table to choose version.dll (for Streamline 2.x & most AAA titles) or xinput1_4.dll (for games importing XInput directly).'
+      body: 'Inspects the target EXE import table and runtime files to choose version.dll (Streamline 2.x & most D3D12 titles), xinput1_4.dll (XInput games), or Vulkan Layer (Implicit) (native Vulkan + DLSS games).'
     },
     barrier_chip: {
       title: 'D3D12 Resource Barrier Mode',
@@ -3053,8 +3057,8 @@ const TIPS = {
       body: 'Browse directly for a specific .exe file if it does not appear in the auto-detected list.'
     },
     chk_proxy: {
-      title: 'Proxy DLL Check',
-      body: 'Verifies whether version.dll / xinput1_4.dll in the game folder was built by DGNB and matches the current dist\\core binary. Re-deploy to update outdated files.'
+      title: 'Proxy DLL / Vulkan Layer Check',
+      body: 'Verifies whether version.dll / xinput1_4.dll or xproc\\xproc_vk_layer.dll (plus JSON manifest & HKCU ImplicitLayers entry) matches the current dist\\core binary. Re-deploy to update outdated files.'
     },
     chk_worker: {
       title: 'Worker Binary Check',
@@ -3624,8 +3628,8 @@ function renderSystemInfo() {
   if (!info) return;
   const gpus = info.gpus || [];
   document.getElementById('singleGpuBanner').classList.toggle('hidden', gpus.length >= 2);
-  document.getElementById('sidebarVersion').textContent = `v${info.appVersion || '0.5.0'} · DUAL-GPU`;
-  document.getElementById('aboutVersionVal').textContent = `v${info.appVersion || '0.5.0'}`;
+  document.getElementById('sidebarVersion').textContent = `v${info.appVersion || '0.6.0'} · DUAL-GPU`;
+  document.getElementById('aboutVersionVal').textContent = `v${info.appVersion || '0.6.0'}`;
 
   if (info.display) {
     document.getElementById('displaySummaryChip').textContent =
@@ -3825,7 +3829,8 @@ function renderDeployChecks(s) {
   });
 
   const pills = [];
-  const proxyName = escapeHtml(d.proxyDll || s.proxyDll || 'Proxy');
+  const rawProxy = d.proxyDll || s.proxyDll || 'Proxy';
+  const proxyName = escapeHtml(rawProxy === 'vulkan_layer' ? 'Vulkan Layer' : rawProxy);
   if (c.proxyIsDgnb && c.proxyUpToDate) {
     pills.push(`<span class="check-pill ok" data-tip="chk_proxy">✔ ${proxyName} ${escapeHtml(t('chk_proxy_latest'))}</span>`);
   } else if (c.proxyIsDgnb && !c.proxyUpToDate) {
@@ -3870,6 +3875,11 @@ function renderDeployChecks(s) {
   row.classList.remove('hidden');
 }
 
+function formatProxyLabel(proxyDll) {
+  if (proxyDll === 'vulkan_layer') return 'Vulkan Layer (Implicit)';
+  return proxyDll || '-';
+}
+
 function renderScanState() {
   const s = STATE.scan;
   const exeSel = document.getElementById('targetExeSelect');
@@ -3878,9 +3888,11 @@ function renderScanState() {
   const depChip = document.getElementById('deployStateChip');
   if (s) {
     const enhVal = s.recommendedEnhancedBarriers;
-    document.getElementById('detectedBarrierChip').textContent =
-      enhVal === 1 ? t('barrier_enh') : (enhVal === 0 ? t('barrier_leg') : t('barrier_auto'));
-    document.getElementById('detectedProxyChip').textContent = `Proxy: ${s.proxyDll || '-'}`;
+    const isVk = (s.type === 'vulkan_dlss' || s.proxyDll === 'vulkan_layer');
+    document.getElementById('detectedBarrierChip').textContent = isVk
+      ? t('api_vulkan_dlss')
+      : (enhVal === 1 ? t('barrier_enh') : (enhVal === 0 ? t('barrier_leg') : t('barrier_auto')));
+    document.getElementById('detectedProxyChip').textContent = `Proxy: ${formatProxyLabel(s.proxyDll)}`;
 
     const depStatus = s.deployment?.status || (s.deployed ? 'deployed_latest' : 'not_deployed');
     const meta = getDeployStatusMeta(depStatus);
@@ -3925,7 +3937,7 @@ function renderDeployedGames() {
     const meta = getDeployStatusMeta(g.status || 'deployed_latest');
     const name = escapeHtml(g.displayName || g.targetExe || g.gameDir || '-');
     const exe = escapeHtml(g.targetExe || '-');
-    const proxy = escapeHtml(g.proxyDll || '-');
+    const proxy = escapeHtml(formatProxyLabel(g.proxyDll));
     const dir = escapeHtml(g.gameDir || '');
     return `
       <div class="deployed-game-item">
@@ -4106,7 +4118,8 @@ function renderDllChecklist() {
 }
 
 function updateTargetSummary() {
-  const proxy = STATE.scan?.proxyDll || 'auto';
+  const rawProxy = STATE.scan?.proxyDll || 'auto';
+  const proxy = (rawProxy === 'vulkan_layer') ? 'Vulkan Layer (Implicit)' : rawProxy;
   const exe = STATE.targetExe || '-';
   document.getElementById('deployTargetSummary').textContent = `${proxy} · ${exe}`;
 }
@@ -4459,10 +4472,12 @@ async function deployBridgeAction() {
   if (!STATE.snippetPath) return showToastKey('toast_need_dlssnr', '', 'warn');
 
   const mode = STATE.scan?.type || 'custom';
+  const proxyDll = STATE.scan?.proxyDll || '';
   try {
     await rpc('deployBridge', {
       gameDir,
       mode,
+      proxyDll,
       targetExe: STATE.targetExe,
       gameGpuIndex: STATE.gameGpuIndex,
       workerGpuIndex: STATE.workerGpuIndex,

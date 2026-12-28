@@ -1,6 +1,6 @@
 # DualGPU-NeuralBridge
 
-**Cross-Process Dual-GPU Neural Rendering (DLSS 5) & Multi-Frame Generation (MFG) Bridge for Windows D3D12 Games**
+**Cross-Process Dual-GPU Neural Rendering (DLSS 5) & Multi-Frame Generation (MFG) Bridge for Windows D3D12 and Vulkan Games**
 
 [English](#english) | [简体中文](#简体中文)
 
@@ -64,6 +64,7 @@ Measured with the built-in Cyberpunk 2077 (v2.51) benchmark on **Dual RTX 5090 +
 | **Phantom Blade Zero** | ✅ Verified | `DLSS 5 + MFG` |
 | **Control Resonant** | ✅ Verified | `DLSS 5 + MFG` |
 | **Darner v2026.12.25.01** | ✅ Verified | `DLSS 5 + MFG` (targets the `native\` D3D12 binary folder) |
+| **Longshot** | ✅ Verified | Vulkan, 4K DLSS 5 + 2x FG on dual RTX 5090 GPUs. Set `DepthInverted=0` for this game. |
 
 ### Hardware & Software Requirements
 
@@ -76,7 +77,7 @@ Measured with the built-in Cyberpunk 2077 (v2.51) benchmark on **Dual RTX 5090 +
   - **Recommended Driver**: **NVIDIA `621.47+`** (DLSS 5-capable driver branch, providing NGXCore `_nvngx.dll`) with full Windows `D3DSCache` stability.
   - Locally installed `nvngx_dlssnr.dll` (required for DLSS 5) and `nvngx_dlssg.dll` (required for `2x/3x/4x` MFG; **`v310.9+` recommended**, as older builds such as `310.1` may cause worker `DLSS-G CreateFeature` to fail with `0xBAD00005`).
 - **Target Games & In-Game Settings**:
-  - Designed for **single-player** games built on **DirectX 12 (D3D12)** with native **DLSS Super Resolution / DLAA**. **Do NOT use in online competitive games with kernel-level anti-cheat.**
+  - Designed for **single-player** games built on **DirectX 12 (D3D12)** or **Vulkan (experimental)** with native **DLSS Super Resolution / DLAA**. **Do NOT use in online competitive games with kernel-level anti-cheat.**
   - Inside the game, **enable DLSS Super Resolution / DLAA** (to supply Depth & MotionVectors) and **disable built-in Frame Generation (FG)**.
 - **Build Tools (Source Builds Only)**: Visual Studio 2022 / Build Tools (MSVC x64 `cl`, `ml64`, `rc`) and Windows 10/11 SDK (not needed when using prebuilt `dist\` binaries).
 
@@ -129,6 +130,7 @@ Clean artifacts are emitted to `dist\`:
 - `dist\core\nvngx.dll_xproc_worker.exe` — Process B worker executable
 - `dist\core\xproc_proxy_version.dll` — Process A `version.dll` proxy (auto-selected for Streamline 2.x / AAA D3D12 games like Cyberpunk 2077 that do not import `xinput1_4.dll`)
 - `dist\core\xproc_proxy_xinput.dll` — Process A XInput 1.4 proxy (deployed as `xinput1_4.dll` for D3D12 games importing XInput 1.4)
+- `dist\core\xproc_vk_layer.dll` — Vulkan layer for native NGX games. The dashboard generates the layer manifest on deployment.
 
 ### Acknowledgments & References
 
@@ -184,6 +186,7 @@ flowchart LR
 | **影之刃零（Phantom Blade Zero）** | ✅ 已通过 | `DLSS 5 + MFG` |
 | **控制：共振（Control Resonant）** | ✅ 已通过 | `DLSS 5 + MFG` |
 | **Darner v2026.12.25.01** | ✅ 已通过 | `DLSS 5 + MFG`（部署至 `native\` D3D12 主程序子目录） |
+| **Longshot** | ✅ 已通过 | Vulkan，双 RTX 5090 实测 4K DLSS 5 + 2x 插帧。该游戏请设置 `DepthInverted=0`。 |
 
 ### 硬件与软件要求
 
@@ -196,7 +199,7 @@ flowchart LR
   - **推荐驱动**：**NVIDIA `621.47+`**（支持 DLSS 5 的驱动分支，含 NGXCore `_nvngx.dll`），Windows `D3DSCache` 缓存工作稳定；
   - 本机自备 `nvngx_dlssnr.dll`（必填，DLSS 5 神经渲染）与 `nvngx_dlssg.dll`（开启 `2x/3x/4x` MFG 所需；**推荐 `v310.9+`**，旧版如 `310.1` 可能导致副卡 `DLSS-G CreateFeature` 报 `0xBAD00005` 失败）。
 - **目标游戏与游戏内设置**：
-  - 适用于使用 **DirectX 12（D3D12）** 且原生支持 **DLSS 超分辨率 / DLAA** 的**单机游戏**；**请勿用于带内核级反作弊的联机竞技游戏**；
+  - 适用于使用 **DirectX 12（D3D12）** 或 **Vulkan（实验性支持）** 且原生支持 **DLSS 超分辨率 / DLAA** 的**单机游戏**；**请勿用于带内核级反作弊的联机竞技游戏**；
   - 游戏内必须**开启 DLSS 超分辨率 / DLAA**（提供 Depth 与 MotionVectors）并**关闭游戏内置帧生成（FG）**。
 - **源码编译环境（仅从源码编译需要）**：Visual Studio 2022 / Build Tools（MSVC x64 `cl`、`ml64`、`rc`）与 Windows 10/11 SDK（直接使用 `dist\` 成品可忽略）。
 
@@ -249,6 +252,7 @@ build_all.bat
 - `dist\core\nvngx.dll_xproc_worker.exe` — Process B 通用化 Worker
 - `dist\core\xproc_proxy_version.dll` — Process A `version.dll` 代理（为 Cyberpunk 2077 等 Streamline 2.x / 不直接导入 XInput 的 3A D3D12 游戏自动选用）
 - `dist\core\xproc_proxy_xinput.dll` — Process A XInput 1.4 代理（部署为 `xinput1_4.dll`，用于直接导入 XInput 1.4 的 D3D12 游戏）
+- `dist\core\xproc_vk_layer.dll` — 适用于原生 NGX 游戏的 Vulkan 层，控制端部署时自动生成层清单。
 
 ### 致谢与参考
 

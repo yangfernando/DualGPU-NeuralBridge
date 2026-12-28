@@ -95,9 +95,9 @@ if errorlevel 1 (
 )
 
 REM ----------------------------------------------------------------------------
-REM 3. Build Core Trio (XInput proxy, Version proxy, Worker)
+REM 3. Build Core Components (XInput proxy, Version proxy, Worker, Vulkan layer)
 REM ----------------------------------------------------------------------------
-echo [1/5] Assembling src\core\xinput_tramp.asm ...
+echo [1/6] Assembling src\core\xinput_tramp.asm ...
 ml64 /nologo /c /Foobj\xinput_tramp.obj src\core\xinput_tramp.asm
 if errorlevel 1 (
     echo [ERROR] ml64 failed assembling src\core\xinput_tramp.asm.
@@ -105,7 +105,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [2/5] Building dist\core\xproc_proxy_xinput.dll ...
+echo [2/6] Building dist\core\xproc_proxy_xinput.dll ...
 cl /nologo /O2 /EHsc /MT /LD /DXPROC_BUILD_XINPUT_PROXY src\core\xproc_producer.cpp obj\xinput_tramp.obj /Fe:dist\core\xproc_proxy_xinput.dll /Fo:obj\xproc_proxy_xinput.obj /link /DEF:src\core\xinput1_4.def /IMPLIB:obj\xproc_proxy_xinput.lib
 if errorlevel 1 (
     echo [ERROR] Failed to build dist\core\xproc_proxy_xinput.dll.
@@ -113,7 +113,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [3/5] Assembling src\core\version_tramp.asm ...
+echo [3/6] Assembling src\core\version_tramp.asm ...
 ml64 /nologo /c /Foobj\version_tramp.obj src\core\version_tramp.asm
 if errorlevel 1 (
     echo [ERROR] ml64 failed assembling src\core\version_tramp.asm.
@@ -121,7 +121,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [4/5] Building dist\core\xproc_proxy_version.dll ...
+echo [4/6] Building dist\core\xproc_proxy_version.dll ...
 cl /nologo /O2 /EHsc /MT /LD /DXPROC_BUILD_VERSION_PROXY src\core\xproc_producer.cpp obj\version_tramp.obj /Fe:dist\core\xproc_proxy_version.dll /Fo:obj\xproc_proxy_version.obj /link /DEF:src\core\version.def /IMPLIB:obj\xproc_proxy_version.lib
 if errorlevel 1 (
     echo [ERROR] Failed to build dist\core\xproc_proxy_version.dll.
@@ -129,10 +129,18 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [5/5] Building dist\core\nvngx.dll_xproc_worker.exe ...
+echo [5/6] Building dist\core\nvngx.dll_xproc_worker.exe ...
 cl /nologo /O2 /EHsc /MT src\core\xproc_worker.cpp /Fe:dist\core\nvngx.dll_xproc_worker.exe /Fo:obj\xproc_worker.obj /link /SUBSYSTEM:WINDOWS
 if errorlevel 1 (
     echo [ERROR] Failed to build dist\core\nvngx.dll_xproc_worker.exe.
+    popd >nul 2>&1
+    exit /b 1
+)
+
+echo [6/6] Building dist\core\xproc_vk_layer.dll ...
+cl /nologo /O2 /EHsc /MT /LD src\core\xproc_vk_layer.cpp /Fe:dist\core\xproc_vk_layer.dll /Fo:obj\xproc_vk_layer.obj /link /DEF:src\core\xproc_vk_layer.def /IMPLIB:obj\xproc_vk_layer.lib d3d12.lib dxgi.lib user32.lib winmm.lib
+if errorlevel 1 (
+    echo [ERROR] Failed to build dist\core\xproc_vk_layer.dll.
     popd >nul 2>&1
     exit /b 1
 )
@@ -166,7 +174,7 @@ if not exist "src\app\main.cpp" (
     exit /b 1
 )
 
-echo [6/7] Compiling resources src\app\app.rc ...
+echo [7/8] Compiling resources src\app\app.rc ...
 rc /nologo /fo obj\app.res src\app\app.rc
 if errorlevel 1 (
     echo [ERROR] rc failed compiling src\app\app.rc.
@@ -174,7 +182,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [7/7] Building dist\DualGPU-Bridge.exe ...
+echo [8/8] Building dist\DualGPU-Bridge.exe ...
 cl /nologo /O2 /EHsc /MT /Ithird_party\webview2 src\app\main.cpp obj\app.res third_party\webview2\WebView2LoaderStatic.lib /Fe:dist\DualGPU-Bridge.exe /Fo:obj\app_main.obj /link /SUBSYSTEM:WINDOWS dxgi.lib d3d12.lib dwmapi.lib ole32.lib oleaut32.lib shell32.lib comdlg32.lib advapi32.lib user32.lib shlwapi.lib gdi32.lib uuid.lib
 if errorlevel 1 (
     echo [ERROR] Failed to build dist\DualGPU-Bridge.exe.

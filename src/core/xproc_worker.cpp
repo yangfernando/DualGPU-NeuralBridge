@@ -2276,6 +2276,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     int64_t  lastPublishQpc = 0;
     uint32_t fgFrameId = 0;
     uint32_t setCursor = 0;
+    uint64_t statNrOk = 0, statNrErr = 0, statFgOk = 0, statBypass = 0;
     uint64_t statFrames = 0, statWithDepth = 0, statWithMVec = 0, statWithJitter = 0, statSkipped = 0, statFgErrors = 0, statResets = 0;
     uint64_t statFifoDrop = 0, sLagSum = 0, fLagSum = 0, lagSamples = 0, rxSamples = 0;
     double   rxSumMs = 0.0;
@@ -3066,7 +3067,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 params->Set("DLSSNR.SkinStructureStrength", g_cfg.skinStrength);
                 params->Set("DLSSNR.Style", g_cfg.style);
                 params->Set("DLSSNR.UseAutoMask", g_cfg.useAutoMask);
-                pEval(cl, handle, params, nullptr);
+                NVSDK_NGX_Result nrResult = pEval(cl, handle, params, nullptr);
+                if (nrResult == NVSDK_NGX_Result_Success) ++statNrOk;
+                else if (++statNrErr == 1) Log("WARNING: DLSS-NR eval err=0x%08X", nrResult);
             };
 
             barrier(texCol, stCol, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -3086,6 +3089,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             }
             nrNeedsReset = false;
         } else {
+            ++statBypass;
             nrNeedsReset = true;
         }
 
@@ -3153,6 +3157,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                     if (statFgErrors <= 3) Log("WARNING: DLSS-G eval err=0x%08X idx=%u/%u", er, idx + 1, targetGen);
                     break;
                 }
+                ++statFgOk;
                 barrier(g_pres.texGen[s][idx], stGen[s][idx], D3D12_RESOURCE_STATE_COPY_SOURCE);
             }
             if (allOk) {
@@ -3214,7 +3219,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         if (!loggedFirstFrame) {
             loggedFirstFrame = true;
             g_forceSyncNow = true;
-            Log("FIRST v2 4K DLSS 5 + MFG(%dx) FRAME DISPATCHED! fid=%llu depth=%d(%ux%u) mvec=%d(%ux%u) jitter=%u(%.3f,%.3f)",
+            Log("FIRST worker frame (configured %dx) fid=%llu depth=%d(%ux%u) mvec=%d(%ux%u) jitter=%u(%.3f,%.3f)",
                 wantMult, (unsigned long long)latestFid, bindDepth ? 1 : 0, curDepthW, curDepthH,
                 bindMVec ? 1 : 0, curMvW, curMvH, meta.hasJitter, meta.jitterX, meta.jitterY);
         }
@@ -3233,6 +3238,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             double avgRxMs = rxSamples ? (rxSumMs / (double)rxSamples) : 0.0;
             double avgSLag = lagSamples ? ((double)sLagSum / (double)lagSamples) : 0.0;
             double avgFLag = lagSamples ? ((double)fLagSum / (double)lagSamples) : 0.0;
+            Log("EVAL: frames=%llu nrOK=%llu nrErr=%llu fgOK=%llu bypass=%llu",
+                statFrames, statNrOk, statNrErr, statFgOk, statBypass);
+            statNrOk = statNrErr = statFgOk = statBypass = 0;
             Log("WORKER: %.1f real fps (ema=%.2f ms, pace=%.1f) | skipped=%llu rst=%llu | depth=%.0f%% mvec=%.0f%% jit=%.0f%% | fgErr=%llu | preset=%d nrPass=%d FG=%dx | fifoDrop=%llu rx=%.1fms sLag=%.2f fLag=%.2f",
                 fps, emaIntervalMs, shm->targetProducerFps, (unsigned long long)statSkipped,
                 (unsigned long long)statResets, dPct, mPct, jPct,
