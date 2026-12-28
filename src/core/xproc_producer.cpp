@@ -7,6 +7,8 @@
 //      Drop-in xinput1_4.dll proxy for D3D12 + DLSS games importing XInput 1.4.
 // ============================================================================
 #include "../common/xproc_shared.h"
+#include "../common/gpu_stage_time.h"
+#include "../common/frame_flow.h"
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 #include <cstdio>
@@ -203,15 +205,26 @@ static ID3D12Resource*             g_sharedBuf = nullptr;
 static HANDLE                      g_hSharedHeap = nullptr;
 static ID3D12Fence*                g_sharedFence = nullptr;
 static HANDLE                      g_hSharedFence = nullptr;
+static HANDLE g_framePublished = nullptr, g_planeHandle = nullptr, g_releaseHandle = nullptr;
+static HANDLE g_releaseEvent = nullptr;
+static ID3D12Fence* g_planesReady = nullptr;
+static ID3D12Fence* g_readerDone = nullptr;
+static uint64_t g_slotWaits = 0, g_slotTimeouts = 0, g_dirTimeouts = 0, g_dmaTimeouts = 0;
+static uint64_t g_splitUploads = 0;
+static double g_slotWaitMs = 0, g_slotMaxMs = 0;
 
 static ID3D12Fence*                g_dirReadyFence = nullptr;
 static HANDLE                      g_dirReadyEv = nullptr;
 static ID3D12Fence*                g_dmaDoneFence = nullptr;
 static HANDLE                      g_dmaDoneEv = nullptr;
-static ID3D12Fence*                g_capDoneFence = nullptr;
-static HANDLE                      g_capDmaEv = nullptr;
+// Different game queues can finish out of order. Never let a newer capture
+// on a fast queue satisfy an older capture's wait on another queue.
+static constexpr uint32_t          kCapSlots = 4;
+static ID3D12Fence*                g_capDoneFence[kCapSlots] = {};
+static uint64_t                    g_capSlotAuxVal[kCapSlots] = {};
+static GpuStageTime<kRingSlots>    g_stageColor, g_stageUpload, g_stageAux;
+static bool                        g_stageStats = false;
 static HANDLE                      g_capWaitEv = nullptr;
-static ID3D12Fence*                g_auxReadyFence = nullptr;
 static ID3D12Fence*                g_auxDmaDoneFence = nullptr;
 static HANDLE                      g_auxDmaDoneEv = nullptr;
 
@@ -223,7 +236,7 @@ static ID3D12GraphicsCommandList*  g_dmaCl = nullptr;
 static ID3D12CommandAllocator*     g_auxDmaAlloc[kRingSlots] = {};
 static ID3D12GraphicsCommandList*  g_auxDmaCl = nullptr;
 
-static constexpr uint32_t          kCapSlots = 4;
+
 static ID3D12Resource*             g_stgColor[kRingSlots] = {};
 static uint32_t                    g_stgColW = 0, g_stgColH = 0;
 static DXGI_FORMAT                 g_stgColFmt = DXGI_FORMAT_UNKNOWN;
@@ -240,7 +253,7 @@ static uint64_t                    g_slotDirVal[kRingSlots] = {};
 static uint64_t                    g_slotDmaVal[kRingSlots] = {};
 static uint64_t                    g_slotAuxDmaVal[kRingSlots] = {};
 static uint64_t                    g_capSeq = 0;
-static uint64_t                    g_capDoneSeq = 0;
+static uint64_t                    g_capDoneSeq[kCapSlots] = {};
 static uint64_t                    g_capSlotDmaVal[kCapSlots] = {};
 static uint64_t                    g_auxSeq = 0;
 static uint64_t                    g_earlyAuxDmaCount = 0;
@@ -499,20 +512,59 @@ static bool WaitFenceTimeoutMs(ID3D12Fence* fence, uint64_t val, HANDLE ev, DWOR
     }
 }
 
-static void WaitAllInFlight() {
-    uint64_t v = g_frameCounter;
-    if (v > 0) {
-        WaitFenceTimeoutMs(g_dirReadyFence, v, g_dirReadyEv, 1000);
-        WaitFenceTimeoutMs(g_dmaDoneFence, v, g_dmaDoneEv, 1000);
+static bool WaitForReader(uint64_t fid) {
+    if (fid <= kRingSlots) return true;
+    const auto done = g_readerDone ? g_readerDone->GetCompletedValue() : 0;
+    const uint64_t consumed = g_shm->consumedFrameId;
+    if (FrameSlotReleased(fid, done, consumed)) return true;
+    if (!done && !consumed) return true; // legacy peers with no acknowledgements
+    if (done == UINT64_MAX) return false;
+
+    LARGE_INTEGER start{}, now{};
+    QueryPerformanceCounter(&start);
+    if (done) {
+        // Only a saturated ring waits. The worker's GPU releases the slot
+        // after its last read, independently of presenter or CPU scheduling.
+        WaitFenceTimeoutMs(g_readerDone, fid - kRingSlots + 1, g_releaseEvent, 12);
+    } else {
+        // Older workers publish CPU acknowledgements only.
+        while (g_shm->bridgeActive && g_shm->consumedFrameId < fid - kRingSlots) {
+            QueryPerformanceCounter(&now);
+            if (now.QuadPart - start.QuadPart >= g_qpcFreq.QuadPart / 500) break;
+            SwitchToThread();
+        }
     }
+    QueryPerformanceCounter(&now);
+    const double ms = 1000.0 * double(now.QuadPart - start.QuadPart) / double(g_qpcFreq.QuadPart);
+    ++g_slotWaits;
+    g_slotWaitMs += ms;
+    g_slotMaxMs = std::max(g_slotMaxMs, ms);
+    return FrameSlotReleased(fid, g_readerDone ? g_readerDone->GetCompletedValue() : 0,
+                             g_shm->consumedFrameId);
+}
+
+struct DmaGuard {
+    DmaGuard() { EnterCriticalSection(&g_cs); }
+    ~DmaGuard() { LeaveCriticalSection(&g_cs); }
+};
+
+static void WaitAllInFlight() {
+    DmaGuard guard;
+    // A staging resize can happen before the current frame has been submitted.
+    uint64_t dir = 0, dma = 0;
+    for (unsigned i = 0; i < kRingSlots; ++i) {
+        dir = std::max(dir, g_slotDirVal[i]);
+        dma = std::max(dma, g_slotDmaVal[i]);
+    }
+    if (dir) WaitFenceTimeoutMs(g_dirReadyFence, dir, g_dirReadyEv, 1000);
+    if (dma) WaitFenceTimeoutMs(g_dmaDoneFence, dma, g_dmaDoneEv, 1000);
     if (g_auxSeq > 0) {
         WaitFenceTimeoutMs(g_auxDmaDoneFence, g_auxSeq, g_auxDmaDoneEv, 1000);
     }
-    if (g_capDoneSeq > 0) {
-        WaitFenceTimeoutMs(g_capDoneFence, g_capDoneSeq, g_capWaitEv, 1000);
-    }
     if (g_capCsInit) {
         EnterCriticalSection(&g_capCs);
+        for (unsigned i = 0; i < kCapSlots; ++i)
+            if (g_capDoneSeq[i]) WaitFenceTimeoutMs(g_capDoneFence[i], g_capDoneSeq[i], g_capWaitEv, 1000);
         for (uint32_t i = 0; i < kCapSlots; ++i) {
             g_capRing[i].valid = false;
             g_capRing[i].submitted = false;
@@ -735,6 +787,7 @@ static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter
         mvIsFullRes = true;
     }
 
+    DmaGuard guard;
     EnterCriticalSection(&g_capCs);
     for (uint32_t i = 0; i < kCapSlots; ++i) {
         if (g_capRing[i].valid && !g_capRing[i].submitted && g_capRing[i].recordCl == cl) {
@@ -744,16 +797,21 @@ static void CaptureNgxBuffers(ID3D12GraphicsCommandList* cl, NVSDK_NGX_Parameter
         }
     }
     uint64_t mySeq = ++g_capSeq;
-    uint32_t capSlot = (uint32_t)(mySeq % kCapSlots);
-    uint64_t needDma = g_capSlotDmaVal[capSlot];
-    LeaveCriticalSection(&g_capCs);
-
-    if (needDma != 0 && !WaitFenceTimeoutMs(g_dmaDoneFence, needDma, g_capDmaEv, 2)) {
-        EnterCriticalSection(&g_capCs);
-        g_capBusySkipCount++;
-        LeaveCriticalSection(&g_capCs);
-        return;
+    // Even a discarded capture may have an in-flight early copy. Prefer a
+    // different free slot over stalling the renderer or reusing its source.
+    uint32_t capSlot = kCapSlots;
+    for (uint32_t j = 0; j < kCapSlots; ++j) {
+        uint32_t i = (uint32_t)((mySeq + j) % kCapSlots);
+        if (!g_capDoneFence[i] || g_capRing[i].valid ||
+            (g_capDoneSeq[i] && g_capDoneFence[i]->GetCompletedValue() < g_capDoneSeq[i]) ||
+            (g_capSlotAuxVal[i] && g_auxDmaDoneFence->GetCompletedValue() < g_capSlotAuxVal[i]) ||
+            (g_capSlotDmaVal[i] && g_dmaDoneFence->GetCompletedValue() < g_capSlotDmaVal[i])) continue;
+        capSlot = i;
+        break;
     }
+    if (capSlot == kCapSlots) ++g_capBusySkipCount;
+    LeaveCriticalSection(&g_capCs);
+    if (capSlot == kCapSlots) return;
 
     PendingNgxCapture cap = {};
     cap.seq = mySeq;
@@ -1005,8 +1063,15 @@ static void OnQueueExecuteCommandLists(
             if (ppCommandLists[i] == e.recordCl) { hitCl = true; break; }
         }
         if (hitCl) {
-            uint64_t doneVal = ++g_capDoneSeq;
-            if (g_capDoneFence) self->Signal(g_capDoneFence, doneVal);
+            const uint64_t doneVal = g_capDoneSeq[s] + 1;
+            if (FAILED(self->Signal(g_capDoneFence[s], doneVal))) {
+                // Submitted work with no completion marker cannot be reused.
+                e.valid = false;
+                g_capDoneSeq[s] = UINT64_MAX;
+                Log("ERROR: capture signal failed, quarantining slot %u", s);
+                continue;
+            }
+            g_capDoneSeq[s] = doneVal;
             e.gpuDoneVal = doneVal;
             e.submitted = true;
             e.sameQueue = (self == g_queue);
@@ -1020,7 +1085,7 @@ static void OnQueueExecuteCommandLists(
     }
     LeaveCriticalSection(&g_capCs);
 
-    if (hitCapIdx >= 0 && g_earlyAuxDma != 0 && g_hasAsyncCopy && g_auxDmaCl && self == g_queue) {
+    if (hitCapIdx >= 0 && g_earlyAuxDma != 0 && g_hasAsyncCopy && g_auxDmaCl) {
         if (!TryEnterCriticalSection(&g_cs)) return;
         PendingNgxCapture localCap = {};
         bool canEarly = false;
@@ -1045,18 +1110,20 @@ static void OnQueueExecuteCommandLists(
                 (g_dmaDoneFence && g_dmaDoneFence->GetCompletedValue() >= g_slotDmaVal[auxSlotIdx]);
             bool prevAuxDone = (g_slotAuxDmaVal[auxSlotIdx] == 0) ||
                 (g_auxDmaDoneFence && g_auxDmaDoneFence->GetCompletedValue() >= g_slotAuxDmaVal[auxSlotIdx]);
-            bool slotConsumed = (nextFid <= kRingSlots) || (g_shm->consumedFrameId == 0) ||
-                (g_shm->consumedFrameId + kRingSlots > nextFid);
+            bool slotConsumed = FrameSlotReleased(nextFid,
+                g_readerDone ? g_readerDone->GetCompletedValue() : 0, g_shm->consumedFrameId);
             bool depthReady = !localCap.hasDepth || (g_stgDepth[localCap.capSlot] && localCap.depthW == g_stgDepthW && localCap.depthH == g_stgDepthH);
             bool mvecReady  = !localCap.hasMVec  || (g_stgMVec[localCap.capSlot]  && localCap.mvW == g_stgMvW       && localCap.mvH == g_stgMvH);
 
             if (prevColorDone && prevAuxDone && slotConsumed && depthReady && mvecReady) {
-                uint64_t auxVal = ++g_auxSeq;
+                uint64_t auxVal = g_auxSeq + 1;
                 uint64_t slotBase = (uint64_t)auxSlotIdx * kSlotStride;
-                g_queue->Signal(g_auxReadyFence, auxVal);
-
-                g_auxDmaAlloc[auxSlotIdx]->Reset();
-                g_auxDmaCl->Reset(g_auxDmaAlloc[auxSlotIdx], nullptr);
+                if (FAILED(g_auxDmaAlloc[auxSlotIdx]->Reset()) ||
+                    FAILED(g_auxDmaCl->Reset(g_auxDmaAlloc[auxSlotIdx], nullptr))) {
+                    LeaveCriticalSection(&g_cs);
+                    return;
+                }
+                g_stageAux.begin(g_auxDmaCl, auxSlotIdx);
                 if (localCap.hasDepth) {
                     D3D12_TEXTURE_COPY_LOCATION dst = {};
                     dst.pResource = g_sharedBuf;
@@ -1075,11 +1142,21 @@ static void OnQueueExecuteCommandLists(
                     D3D12_TEXTURE_COPY_LOCATION src = { g_stgMVec[localCap.capSlot], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
                     g_auxDmaCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
                 }
-                if (SUCCEEDED(g_auxDmaCl->Close())) {
-                    g_copyQueue->Wait(g_auxReadyFence, auxVal);
+                g_stageAux.end(g_auxDmaCl, auxSlotIdx);
+                // The queue that actually executed NGX owns this signal.
+                if (SUCCEEDED(g_auxDmaCl->Close()) && SUCCEEDED(g_copyQueue->Wait(
+                        g_capDoneFence[localCap.capSlot], localCap.gpuDoneVal))) {
                     ID3D12CommandList* auxLists[] = { g_auxDmaCl };
                     g_copyQueue->ExecuteCommandLists(1, auxLists);
-                    g_copyQueue->Signal(g_auxDmaDoneFence, auxVal);
+                    if (FAILED(g_copyQueue->Signal(g_auxDmaDoneFence, auxVal))) {
+                        g_capSlotAuxVal[localCap.capSlot] = UINT64_MAX;
+                        g_earlyAuxDma = 0;
+                        LeaveCriticalSection(&g_cs);
+                        return;
+                    }
+                    g_stageAux.submitted(auxSlotIdx);
+                    g_auxSeq = auxVal;
+                    g_capSlotAuxVal[localCap.capSlot] = auxVal;
                     g_slotAuxDmaVal[auxSlotIdx] = auxVal;
                     g_earlyAuxDmaCount++;
                     EnterCriticalSection(&g_capCs);
@@ -1196,8 +1273,8 @@ static void InitSharedTransport(ID3D12Device* dev, ID3D12CommandQueue* q, IDXGIS
     g_reflexEv   = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_dmaDoneFence));
     g_dmaDoneEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_capDoneFence));
-    g_capDmaEv  = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    for (auto& f : g_capDoneFence)
+        dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&f));
     g_capWaitEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     if (g_xprocDir[0]) {
@@ -1205,10 +1282,19 @@ static void InitSharedTransport(ID3D12Device* dev, ID3D12CommandQueue* q, IDXGIS
         swprintf_s(iniPath, L"%sxproc_mgpu.ini", g_xprocDir);
         g_lowLatencyMode = (int)GetPrivateProfileIntW(L"XPROC", L"LowLatencyMode", 1, iniPath);
         if (g_lowLatencyMode < 0 || g_lowLatencyMode > 2) g_lowLatencyMode = 1;
-        g_earlyAuxDma = (int)GetPrivateProfileIntW(L"XPROC", L"EarlyAuxDMA", 0, iniPath);
+        const bool tequila = _wcsicmp(g_exeBase, L"tequila.exe") == 0;
+        g_earlyAuxDma = (int)GetPrivateProfileIntW(L"XPROC", L"EarlyAuxDMA", tequila, iniPath);
+        g_stageStats = GetPrivateProfileIntW(L"XPROC", L"GpuStageStats", tequila, iniPath) != 0;
+        if (GetPrivateProfileIntW(L"XPROC", L"FrameFlow", tequila, iniPath)) {
+            const FrameFlowNames names(GetCurrentProcessId());
+            g_framePublished = CreateEventW(nullptr, FALSE, FALSE, names.published);
+            g_releaseEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            if (g_releaseEvent) g_readerDone = CreateFlowFence(dev, names.released, g_releaseHandle);
+            if (g_earlyAuxDma) g_planesReady = CreateFlowFence(dev, names.planes, g_planeHandle);
+            Log("FrameFlow: wake=%d planes=%d release=%d", !!g_framePublished, !!g_planesReady, !!g_readerDone);
+        }
     }
     if (g_earlyAuxDma != 0) {
-        dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_auxReadyFence));
         dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_auxDmaDoneFence));
         g_auxDmaDoneEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     }
@@ -1243,7 +1329,7 @@ static void InitSharedTransport(ID3D12Device* dev, ID3D12CommandQueue* q, IDXGIS
     }
     g_hasAsyncCopy = dmaClOk;
 
-    bool auxOk = (g_earlyAuxDma != 0) && dmaClOk && g_auxReadyFence != nullptr && g_auxDmaDoneFence != nullptr && g_auxDmaDoneEv != nullptr;
+    bool auxOk = (g_earlyAuxDma != 0) && dmaClOk && g_auxDmaDoneFence != nullptr && g_auxDmaDoneEv != nullptr;
     if (auxOk) {
         for (uint32_t i = 0; i < kRingSlots; ++i) {
             if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, IID_PPV_ARGS(&g_auxDmaAlloc[i])))) auxOk = false;
@@ -1255,6 +1341,11 @@ static void InitSharedTransport(ID3D12Device* dev, ID3D12CommandQueue* q, IDXGIS
     }
     if (!auxOk && g_auxDmaCl) { g_auxDmaCl->Release(); g_auxDmaCl = nullptr; }
 
+    if (g_stageStats) {
+        g_stageColor.init(dev, g_queue);
+        g_stageUpload.init(dev, g_copyQueue);
+        if (auxOk) g_stageAux.init(dev, g_copyQueue);
+    }
     Log("InitSharedTransport v2.3 (exe=%ls enhBarrier=%d iat=%d inline=%d cl7=%d asyncDMA=%d earlyAux=%d lowLat=%d): luid=0x%08X %ux%u fmt=%u heap=0x%08X(h=0x%08X) buf=0x%08X fence=0x%08X(h=0x%08X)",
         g_exeBase, g_useEnhancedBarriers ? 1 : 0, g_iatPatchedCount, g_inlineDxgiHooked ? 1 : 0,
         g_dirCl7 ? 1 : 0, g_hasAsyncCopy ? 1 : 0, (g_earlyAuxDma != 0 && g_auxDmaCl != nullptr) ? 1 : 0, g_lowLatencyMode, luid.LowPart, w, h, (unsigned)fmt,
@@ -1286,6 +1377,7 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
     if (!g_ngxHookInstalled) TryInstallNgxHook();
     if (!g_shm) return;
 
+    DmaGuard guard;
     InterlockedIncrement(&g_shm->presentCount);
     if (!g_shm->bridgeActive) {
         if (g_wasBridgeActive) {
@@ -1307,41 +1399,28 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
     uint64_t slotBase = (uint64_t)slotIdx * kSlotStride;
 
     if (g_slotDirVal[slotIdx] > 0 && !WaitFenceTimeoutMs(g_dirReadyFence, g_slotDirVal[slotIdx], g_dirReadyEv, 100)) {
+        ++g_dirTimeouts;
         FlushSubmittedCapsAndMarkReset();
         --g_frameCounter;
         g_dropBusyCount++;
         return;
     }
     if (g_slotDmaVal[slotIdx] > 0 && !WaitFenceTimeoutMs(g_dmaDoneFence, g_slotDmaVal[slotIdx], g_dmaDoneEv, 100)) {
+        ++g_dmaTimeouts;
         FlushSubmittedCapsAndMarkReset();
         --g_frameCounter;
         g_dropBusyCount++;
         return;
     }
-    if (g_slotAuxDmaVal[slotIdx] > 0 && g_auxDmaDoneFence &&
-        !WaitFenceTimeoutMs(g_auxDmaDoneFence, g_slotAuxDmaVal[slotIdx], g_auxDmaDoneEv, 100)) {
+    // Early planes and final color are submitted to the SAME COPY queue.
+    // Its FIFO order covers early DMA before the shared signal, including
+    // a dropped prediction. Only allocator/source reuse needs the aux fence.
+    if (!WaitForReader(fid)) {
+        ++g_slotTimeouts;
         FlushSubmittedCapsAndMarkReset();
         --g_frameCounter;
-        g_dropBusyCount++;
+        ++g_dropBusyCount;
         return;
-    }
-    // Wait up to 2 ms (QPC-based, independent of timeBeginPeriod) so Present() is never stalled ~50 ms.
-    if (fid > kRingSlots && g_shm->consumedFrameId > 0 &&
-        g_shm->consumedFrameId + kRingSlots <= fid && g_qpcFreq.QuadPart > 0) {
-        LARGE_INTEGER waitStart, waitNow;
-        QueryPerformanceCounter(&waitStart);
-        const LONGLONG maxWaitTicks = (LONGLONG)(2.0 * (double)g_qpcFreq.QuadPart / 1000.0);
-        while (g_shm->bridgeActive && (g_shm->consumedFrameId + kRingSlots <= fid)) {
-            QueryPerformanceCounter(&waitNow);
-            if (waitNow.QuadPart - waitStart.QuadPart >= maxWaitTicks) break;
-            SwitchToThread();
-        }
-        if (g_shm->bridgeActive && (g_shm->consumedFrameId + kRingSlots <= fid)) {
-            FlushSubmittedCapsAndMarkReset();
-            --g_frameCounter;
-            g_dropBusyCount++;
-            return;
-        }
     }
 
     UINT bbIdx = g_swapChain->GetCurrentBackBufferIndex();
@@ -1367,6 +1446,7 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
             ID3D12Resource* stgCol = g_stgColor[slotIdx];
             g_dirAlloc[slotIdx]->Reset();
             g_dirCl->Reset(g_dirAlloc[slotIdx], nullptr);
+            g_stageColor.begin(g_dirCl, slotIdx);
 
             if (g_useEnhancedBarriers && g_dirCl7) {
                 D3D12_TEXTURE_BARRIER pre[2] = {
@@ -1416,6 +1496,7 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
                 g_dirCl->ResourceBarrier(2, bPost);
             }
 
+            g_stageColor.end(g_dirCl, slotIdx);
             HRESULT hrCloseDir = g_dirCl->Close();
             if (FAILED(hrCloseDir)) {
                 Log("ERROR: g_dirCl->Close() failed hr=0x%08X (skipping frame)", (unsigned)hrCloseDir);
@@ -1428,6 +1509,7 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
             g_queue->ExecuteCommandLists(1, dirLists);
             g_queue->Signal(g_dirReadyFence, fid);
             g_slotDirVal[slotIdx] = fid;
+            g_stageColor.submitted(slotIdx);
 
             PendingNgxCapture cap = {};
             bool hasValidCap = false;
@@ -1473,6 +1555,7 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
 
             g_dmaAlloc[slotIdx]->Reset();
             g_dmaCl->Reset(g_dmaAlloc[slotIdx], nullptr);
+            g_stageUpload.begin(g_dmaCl, slotIdx);
 
             {
                 D3D12_TEXTURE_COPY_LOCATION dst = {};
@@ -1505,6 +1588,7 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
                 D3D12_TEXTURE_COPY_LOCATION src = { g_stgMVec[cap.capSlot], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
                 g_dmaCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
             }
+            g_stageUpload.end(g_dmaCl, slotIdx);
             g_dmaCl->Close();
 
             XProcSlotMeta& m = g_shm->slots[slotIdx];
@@ -1529,21 +1613,41 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
             MemoryBarrier();
             m.frameId = fid;
 
+            // Only signal an early prediction once this exact capture won
+            // selection. Otherwise both planes follow the normal upload.
+            const bool split = g_planesReady && skipAuxCopy && hasValidCap;
+            if (split) {
+                if (FAILED(g_copyQueue->Signal(g_planesReady, fid))) {
+                    Log("ERROR: early plane signal failed");
+                    g_shm->shutdownFlag = 1;
+                    bb->Release();
+                    return;
+                }
+                ++g_splitUploads;
+            }
             g_copyQueue->Wait(g_dirReadyFence, fid);
-            if (hasValidCap && cap.gpuDoneVal > 0 && g_capDoneFence) {
-                g_copyQueue->Wait(g_capDoneFence, cap.gpuDoneVal);
+            if (hasValidCap && !skipAuxCopy && cap.gpuDoneVal > 0) {
+                g_copyQueue->Wait(g_capDoneFence[cap.capSlot], cap.gpuDoneVal);
             }
             ID3D12CommandList* dmaLists[] = { g_dmaCl };
             g_copyQueue->ExecuteCommandLists(1, dmaLists);
+            if (g_planesReady && !split && FAILED(g_copyQueue->Signal(g_planesReady, fid))) {
+                Log("ERROR: fallback plane signal failed");
+                g_shm->shutdownFlag = 1;
+                bb->Release();
+                return;
+            }
             g_copyQueue->Signal(g_sharedFence, fid);
             g_copyQueue->Signal(g_dmaDoneFence, fid);
             g_slotDmaVal[slotIdx] = fid;
+            g_stageUpload.submitted(slotIdx);
             if (hasValidCap && cap.capSlot < kCapSlots) {
                 EnterCriticalSection(&g_capCs);
                 g_capSlotDmaVal[cap.capSlot] = fid;
                 LeaveCriticalSection(&g_capCs);
             }
             g_shm->latestFrameId = fid;
+            if (g_framePublished) SetEvent(g_framePublished);
 
             {
                 uint64_t dirDone = g_dirReadyFence ? g_dirReadyFence->GetCompletedValue() : fid;
@@ -1551,8 +1655,8 @@ static void ProduceFrameBeforePresent(IDXGISwapChain* sc) {
                 uint64_t dirLag = (fid > dirDone) ? (fid - dirDone) : 0;
                 uint64_t dmaLag = (fid > dmaDone) ? (fid - dmaDone) : 0;
                 uint64_t capLag = 0;
-                if (hasValidCap && cap.gpuDoneVal > 0 && g_capDoneFence) {
-                    uint64_t capDone = g_capDoneFence->GetCompletedValue();
+                if (hasValidCap && cap.gpuDoneVal > 0) {
+                    uint64_t capDone = g_capDoneFence[cap.capSlot]->GetCompletedValue();
                     capLag = (cap.gpuDoneVal > capDone) ? (cap.gpuDoneVal - capDone) : 0;
                 }
                 g_dirLagSum += dirLag;
@@ -1693,6 +1797,17 @@ static void ReflexLowLatencyWait() {
     QueryPerformanceCounter(&tEnd);
     double sec = (double)(tEnd.QuadPart - g_lastReflexLogTick.QuadPart) / (double)g_qpcFreq.QuadPart;
     if (sec >= 5.0 && g_reflexLogFrames > 0) {
+        DmaGuard guard;
+        if (g_stageStats) {
+            Log("FLOW: split=%llu slotWait=%llu totalMs=%.3f maxMs=%.3f timeouts(reader=%llu dir=%llu dma=%llu)",
+                g_splitUploads, g_slotWaits, g_slotWaitMs, g_slotMaxMs, g_slotTimeouts, g_dirTimeouts, g_dmaTimeouts);
+            g_splitUploads = g_slotWaits = g_slotTimeouts = g_dirTimeouts = g_dmaTimeouts = 0;
+            g_slotWaitMs = g_slotMaxMs = 0;
+            Log("GPU-STAGE ms: color=%.3f earlyAux=%.3f upload=%.3f samples=%u/%u/%u",
+                g_stageColor.ms(), g_stageAux.ms(), g_stageUpload.ms(),
+                g_stageColor.count(), g_stageAux.count(), g_stageUpload.count());
+            g_stageColor.resetStats(); g_stageAux.resetStats(); g_stageUpload.resetStats();
+        }
         double avgDirLag = g_lagSamples ? ((double)g_dirLagSum / (double)g_lagSamples) : 0.0;
         double avgCapLag = g_lagSamples ? ((double)g_capLagSum / (double)g_lagSamples) : 0.0;
         double avgDmaLag = g_lagSamples ? ((double)g_dmaLagSum / (double)g_lagSamples) : 0.0;
@@ -2108,7 +2223,10 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID lpReserved) {
         if (g_logRing.thread) { CloseHandle(g_logRing.thread); g_logRing.thread = nullptr; }
         if (g_logRing.ev) { CloseHandle(g_logRing.ev); g_logRing.ev = nullptr; }
         if (g_hiResTimer) { CloseHandle(g_hiResTimer); g_hiResTimer = nullptr; }
-        if (g_capDmaEv) { CloseHandle(g_capDmaEv); g_capDmaEv = nullptr; }
+        if (g_framePublished) CloseHandle(g_framePublished);
+        if (g_planeHandle) CloseHandle(g_planeHandle);
+        if (g_releaseHandle) CloseHandle(g_releaseHandle);
+        if (g_releaseEvent) CloseHandle(g_releaseEvent);
         if (g_capWaitEv) { CloseHandle(g_capWaitEv); g_capWaitEv = nullptr; }
         if (g_auxDmaDoneEv) { CloseHandle(g_auxDmaDoneEv); g_auxDmaDoneEv = nullptr; }
         if (g_reflexEv) { CloseHandle(g_reflexEv); g_reflexEv = nullptr; }

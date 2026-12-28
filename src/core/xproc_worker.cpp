@@ -1,4 +1,6 @@
 #include "../common/xproc_shared.h"
+#include "../common/gpu_stage_time.h"
+#include "../common/frame_flow.h"
 #include <dxgi1_6.h>
 #include <mmsystem.h>
 #include <cstdio>
@@ -812,6 +814,10 @@ struct PresenterState {
     ID3D12Resource*       texGen[kFgSets][kMaxGen] = {};
     ID3D12Resource*       texSeam = nullptr;
     std::atomic<int>      setInUse[kFgSets];
+    uint64_t              reuseAfter[kFgSets]{}; // published before setInUse goes to zero
+    bool                  stageStats = false;
+    bool                  lowDelay = false;
+    bool                  eventDriven = false;
 
     CRITICAL_SECTION      jobCs;
     HANDLE                jobEv = nullptr;
@@ -889,6 +895,8 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
     HANDLE readyEv  = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     HANDLE hiResTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     uint64_t pFenceVal = 0;
+    GpuStageTime<kScBufs> presentTime;
+    if (g_pres.stageStats) presentTime.init(g_pres.dev, g_pres.presentQueue);
     uint64_t pAllocVal[kScBufs] = {};
     uint32_t pCursor = 0;
 
@@ -1068,6 +1076,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
 
         pAllocs[aIdx]->Reset();
         pCl->Reset(pAllocs[aIdx], nullptr);
+        presentTime.begin(pCl, aIdx);
 
         D3D12_RESOURCE_BARRIER b1 = {};
         b1.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -1116,6 +1125,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         b2.Transition.StateAfter  = D3D12_RESOURCE_STATE_PRESENT;
         pCl->ResourceBarrier(1, &b2);
 
+        presentTime.end(pCl, aIdx);
         pCl->Close();
         ID3D12CommandList* lists[] = { pCl };
 
@@ -1123,6 +1133,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
         UINT pFlags  = (!curVsync && g_pres.allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
 
         g_pres.presentQueue->ExecuteCommandLists(1, lists);
+        presentTime.submitted(aIdx);
         g_pres.swapChain->Present(syncInt, pFlags);
         pFenceVal++;
         g_pres.presentQueue->Signal(pFence, pFenceVal);
@@ -1197,6 +1208,10 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
                 g_pres.shm->live.presentFps  = (float)fps;
                 g_pres.shm->live.bridgeLatMs = (float)avgLat;
                 g_pres.shm->live.gpuLatMs    = (float)avgGpu;
+            }
+            if (g_pres.stageStats) {
+                Log("GPU-STAGE ms: presentCopy=%.3f samples=%u", presentTime.ms(), presentTime.count());
+                presentTime.resetStats();
             }
             statPresents = statGen = statReal = 0;
             p2pSum = p2pSqSum = p2pMax = 0.0;
@@ -1279,6 +1294,18 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
                 stepMs = baseStepMs * 0.88;
             }
         }
+        // Uncapped 2x only: recover a fraction of a late deadline, instead of
+        // carrying the entire delay to both the real and next generated frame.
+        const bool catchUp = g_pres.lowDelay && !curVsync && curRefreshHz <= 0.0f &&
+            job.genCount == 1 && job.viewMode == 0;
+        if (catchUp && g_pres.eventDriven) {
+            // An almost-complete job at dequeue means the presenter has
+            // already used up its overlap with inference. Recover before
+            // the next result is ready and the three texture sets fill.
+            const bool late = jobFgWaitMs < job.intervalMs * 0.18;
+            if (late) stepMs = job.intervalMs * 0.41;
+            else if (backlog) stepMs = job.intervalMs * 0.455;
+        }
         LONGLONG stepTicks = (LONGLONG)(stepMs * (double)freq.QuadPart / 1000.0);
 
         if (stepTicks > 0) {
@@ -1287,7 +1314,7 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
             if (nextDeadline.QuadPart == 0 ||
                 now.QuadPart - nextDeadline.QuadPart > stepTicks * 2 ||
                 nextDeadline.QuadPart - now.QuadPart > stepTicks * 2 ||
-                now.QuadPart > nextDeadline.QuadPart) {
+                (!catchUp && now.QuadPart > nextDeadline.QuadPart)) {
                 nextDeadline = now;
             }
         }
@@ -1305,9 +1332,10 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
             if (!curVsync && (job.genCount > 0 || curRefreshHz > 0.0f)) {
                 LARGE_INTEGER preSleepNow;
                 QueryPerformanceCounter(&preSleepNow);
-                if (preSleepNow.QuadPart > nextDeadline.QuadPart) {
-                    nextDeadline = preSleepNow;
-                }
+                const LONGLONG recovery = catchUp && !backlog ?
+                    stepTicks / (g_pres.eventDriven ? 12 : 8) : 0;
+                if (preSleepNow.QuadPart - nextDeadline.QuadPart > recovery)
+                    nextDeadline.QuadPart = preSleepNow.QuadPart - recovery;
                 SleepUntilQpc(nextDeadline, freq, hiResTimer);
                 LARGE_INTEGER afterSleep;
                 QueryPerformanceCounter(&afterSleep);
@@ -1330,11 +1358,19 @@ static DWORD WINAPI PresenterThreadProc(LPVOID) {
             }
         }
 
-        WaitFenceSafe(g_pres.dev, pFence, pFenceVal, pFenceEv);
+        // Retire this set on the GPU. The worker can choose a different free
+        // set while the presenter starts waiting for the next FG result.
+        if (catchUp && g_pres.presFence &&
+            SUCCEEDED(g_pres.presentQueue->Signal(g_pres.presFence, g_pres.presFenceVal + 1))) {
+            g_pres.reuseAfter[s] = ++g_pres.presFenceVal;
+        } else {
+            if (!WaitFenceSafe(g_pres.dev, pFence, pFenceVal, pFenceEv)) break;
+            g_pres.reuseAfter[s] = 0;
+        }
         g_pres.setInUse[s].store(0);
     }
 
-    WaitFenceTimeoutMs(pFence, pFenceVal, pFenceEv, 1000);
+    if (WaitFenceTimeoutMs(pFence, pFenceVal, pFenceEv, 1000)) presentTime.release();
     if (toastUpload) { toastUpload->Release(); toastUpload = nullptr; }
     if (hiResTimer) { CloseHandle(hiResTimer); hiResTimer = nullptr; }
     CloseHandle(pFenceEv);
@@ -1942,6 +1978,31 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         }
     }
 
+    // Separate optional producer notifications from GPU completion. Receiving
+    // an event does not grant read access; each copy still waits on its fence.
+    const FrameFlowNames flowNames(shm->producerPid);
+    HANDLE published = OpenEventW(SYNCHRONIZE, FALSE, flowNames.published);
+    ID3D12Fence* planesReady = nullptr;
+    ID3D12Fence* readerDone = nullptr;
+    ID3D12GraphicsCommandList* planeCl = nullptr;
+    if (published && hasAsyncCopy) {
+        readerDone = OpenFlowFence(dev, flowNames.released);
+        if (readerDone && FAILED(readerDone->Signal(1))) {
+            readerDone->Release();
+            readerDone = nullptr;
+        }
+        planesReady = OpenFlowFence(dev, flowNames.planes);
+        if (planesReady && (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY,
+                copyAllocs[0], nullptr, IID_PPV_ARGS(&planeCl))) || FAILED(planeCl->Close()))) {
+            if (planeCl) planeCl->Release();
+            planeCl = nullptr;
+            planesReady->Release();
+            planesReady = nullptr;
+        }
+    }
+    g_pres.eventDriven = published != nullptr;
+    Log("FrameFlow: wake=%d planes=%d release=%d", !!published, !!planesReady, !!readerDone);
+
     ID3D12Fence* fgReadyFence = nullptr;
     ID3D12Fence* workerCopyFence = nullptr;
     dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fgReadyFence));
@@ -2239,6 +2300,29 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
     g_pres.swapChain = swapChain; g_pres.waitableSc = waitableSc; g_pres.allowTearing = allowTearing;
     g_pres.outW = outW; g_pres.outH = outH; g_pres.outFmt = outFmt; g_pres.isHdr = isHdr;
     g_pres.fgReadyFence = fgReadyFence; g_pres.shm = shm;
+    const bool tequila = _stricmp(shm->live.activeExe, "tequila.exe") == 0;
+    // Create DLSS-G before arming the producer. Lazy creation on the first
+    // motion-vector frame can stall the reader for ~100 ms. Quality's 2/3
+    // scale is only a prediction: the first actual MV allocation always
+    // calls ensureFgFeature again, replacing the handle on any mismatch.
+    if (tequila && published && fgAvailable && pFgRel && g_cfg.fgMulti == 2 &&
+        !g_cfg.headlessTest && outW && outH && outW % 3 == 0 && outH % 3 == 0) {
+        const ULONGLONG start = GetTickCount64();
+        ensureFgFeature(outW / 3 * 2, outH / 3 * 2);
+        if (!fgHandle) fgHealthy = true; // allow normal first-frame retry
+        Log("DLSS-G warmup: ready=%d elapsed=%llums", !!fgHandle, GetTickCount64() - start);
+    }
+    g_pres.stageStats = GetPrivateProfileIntW(L"XPROC", L"GpuStageStats", tequila, g_iniPath) != 0;
+    g_pres.lowDelay = GetPrivateProfileIntW(L"XPROC", L"LowDelayPresent", tequila, g_iniPath) != 0;
+    GpuStageTime<kFgSets> downloadTime, planeTime;
+    uint64_t splitReads = 0, wakeCount = 0;
+    GpuStageTime<kFgSets, 3> inferenceTime;
+    if (g_pres.stageStats) {
+        if (hasAsyncCopy) downloadTime.init(dev, copyQueue);
+        if (planeCl) planeTime.init(dev, copyQueue);
+        inferenceTime.init(dev, queue);
+    }
+    Log("Presenter: lowDelay=%d gpuStageStats=%d", g_pres.lowDelay, g_pres.stageStats);
     g_pres.fifoHead = 0; g_pres.fifoCount = 0;
     dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_pres.presFence));
     g_pres.presEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -2654,6 +2738,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
 
         uint64_t latestFid = shm->latestFrameId;
         if (latestFid == 0 || latestFid <= lastConsumedFid) {
+            if (published) {
+                // Auto-reset event retains a wake between the id check and
+                // the wait. A timeout only services controls or shutdown.
+                if (WaitForSingleObject(published, 5) == WAIT_OBJECT_0) ++wakeCount;
+                continue;
+            }
             uint64_t nextTarget = lastConsumedFid + 1;
             if (sharedFence->GetCompletedValue() < nextTarget) {
                 ResetEvent(sharedFenceEv);
@@ -2666,6 +2756,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             }
             continue;
         }
+
+        // While connected the release fence protects every outstanding
+        // slot. Drain a short burst in order instead of discarding a frame
+        // when two CPU publications coalesce into one wake-up.
+        if (readerDone && lastConsumedFid && latestFid > lastConsumedFid + 1 &&
+            latestFid - lastConsumedFid <= kRingSlots &&
+            shm->slots[(lastConsumedFid + 1) % kRingSlots].frameId == lastConsumedFid + 1)
+            latestFid = lastConsumedFid + 1;
 
         uint32_t slotIdx = (uint32_t)(latestFid % kRingSlots);
         XProcSlotMeta meta = shm->slots[slotIdx];
@@ -2853,7 +2951,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         bool gotSet = false;
         for (int tries = 0; tries < (int)kFgSets; ++tries) {
             uint32_t cand = (setCursor + tries) % kFgSets;
-            if (g_pres.setInUse[cand].load() == 0) { s = cand; gotSet = true; break; }
+            if (g_pres.setInUse[cand].load() != 0) continue;
+            if (g_pres.reuseAfter[cand] && g_pres.presFence->GetCompletedValue() < g_pres.reuseAfter[cand]) continue;
+            s = cand; gotSet = true; break;
         }
         if (!gotSet) {
             Sleep(1);
@@ -2919,8 +3019,49 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         // ---- STEP 1 (v2): Async DMA Download (SysMem -> Worker GPU VRAM) on dedicated COPY queue! ----
         // Overlaps in hardware with Tensor Cores running DLSS 5 + DLSS-G on the previous set!
         if (hasAsyncCopy) {
+            // The allocator is retired only by the final color submission's
+            // workerCopyFence, which also covers any earlier plane submission.
+            auto copyPlanes = [&](ID3D12GraphicsCommandList* list) {
+                if (bindDepth) {
+                    D3D12_TEXTURE_COPY_LOCATION dst = { curDepth, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
+                    D3D12_TEXTURE_COPY_LOCATION src = {};
+                    src.pResource = sharedBuf;
+                    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    src.PlacedFootprint.Offset = slotBase + kDepthOff;
+                    src.PlacedFootprint.Footprint = { (DXGI_FORMAT)meta.depthFormat, meta.depthWidth, meta.depthHeight, 1, meta.depthRowPitch };
+                    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+                }
+                if (bindMVec) {
+                    D3D12_TEXTURE_COPY_LOCATION dst = { curMVec, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
+                    D3D12_TEXTURE_COPY_LOCATION src = {};
+                    src.pResource = sharedBuf;
+                    src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                    src.PlacedFootprint.Offset = slotBase + kMVecOff;
+                    src.PlacedFootprint.Footprint = { (DXGI_FORMAT)meta.mvFormat, meta.mvWidth, meta.mvHeight, 1, meta.mvRowPitch };
+                    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+                }
+            };
+            const bool split = planeCl && (bindDepth || bindMVec);
             copyAllocs[s]->Reset();
+            if (split) {
+                if (FAILED(planeCl->Reset(copyAllocs[s], nullptr))) {
+                    Log("ERROR: plane command list reset failed");
+                    break;
+                }
+                planeTime.begin(planeCl, s);
+                copyPlanes(planeCl);
+                planeTime.end(planeCl, s);
+                if (FAILED(planeCl->Close()) || FAILED(copyQueue->Wait(planesReady, latestFid))) {
+                    Log("ERROR: plane copy submission failed");
+                    break;
+                }
+                ID3D12CommandList* early[] = { planeCl };
+                copyQueue->ExecuteCommandLists(1, early);
+                planeTime.submitted(s);
+                ++splitReads;
+            }
             copyCl->Reset(copyAllocs[s], nullptr);
+            downloadTime.begin(copyCl, s);
 
             // All 3 textures are in COMMON (auto-promote to COPY_DEST, auto-decay to COMMON on ExecuteCommandLists)
             {
@@ -2932,24 +3073,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
                 src.PlacedFootprint.Footprint = { outFmt, std::min(meta.colorWidth, outW), std::min(meta.colorHeight, outH), 1, meta.colorRowPitch };
                 copyCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
             }
-            if (bindDepth) {
-                D3D12_TEXTURE_COPY_LOCATION dst = { curDepth, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
-                D3D12_TEXTURE_COPY_LOCATION src = {};
-                src.pResource = sharedBuf;
-                src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                src.PlacedFootprint.Offset = slotBase + kDepthOff;
-                src.PlacedFootprint.Footprint = { (DXGI_FORMAT)meta.depthFormat, meta.depthWidth, meta.depthHeight, 1, meta.depthRowPitch };
-                copyCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-            }
-            if (bindMVec) {
-                D3D12_TEXTURE_COPY_LOCATION dst = { curMVec, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, { 0 } };
-                D3D12_TEXTURE_COPY_LOCATION src = {};
-                src.pResource = sharedBuf;
-                src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                src.PlacedFootprint.Offset = slotBase + kMVecOff;
-                src.PlacedFootprint.Footprint = { (DXGI_FORMAT)meta.mvFormat, meta.mvWidth, meta.mvHeight, 1, meta.mvRowPitch };
-                copyCl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-            }
+            if (!split) copyPlanes(copyCl);
+            downloadTime.end(copyCl, s);
             copyCl->Close();
 
             copyQueue->Wait(sharedFence, latestFid);
@@ -2957,6 +3082,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             copyQueue->ExecuteCommandLists(1, cLists);
             copyFenceVal++;
             copyQueue->Signal(workerCopyFence, copyFenceVal);
+            if (readerDone && FAILED(copyQueue->Signal(readerDone, latestFid + 1))) {
+                Log("ERROR: failed to release shared slot on worker COPY queue");
+                break;
+            }
+            downloadTime.submitted(s);
             copyAllocVals[s] = copyFenceVal;
             copySlotFid[s] = latestFid;
 
@@ -3025,6 +3155,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         int doReset = (g_forceResetNext.exchange(false) || meta.reset || !bindMVec || stutterSpike) ? 1 : 0;
         bool frameDidReset = (doReset != 0);
 
+        const int wantMult = std::min(fgMaxMult, g_fgMultiLive.load());
+        const bool runFg = effView == 0 && wantMult >= 2 && fgHandle && bindDepth && bindMVec;
+        if (runFg) inferenceTime.begin(cl, s);
         // 2A. Run 4K DLSS 5 Neural Rendering -> texReal[s] (1-Pass or 2-Pass chained; bypassed in 2D menus)
         if (effView != 2) {
             int nrDoReset = (doReset || nrNeedsReset) ? 1 : 0;
@@ -3093,10 +3226,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             nrNeedsReset = true;
         }
 
+        if (runFg) inferenceTime.mark(cl, s, 1);
         // 2B. Run DLSS Multi-Frame Generation (2x / 3x / 4x) -> texGen[s][0..genCount-1]
         uint32_t genCount = 0;
-        int wantMult = std::min(fgMaxMult, g_fgMultiLive.load());
-        if (effView == 0 && wantMult >= 2 && fgHandle && bindDepth && bindMVec) {
+        if (runFg) {
             uint32_t targetGen = (uint32_t)(wantMult - 1);
             int fgDoReset = (doReset || fgNeedsReset) ? 1 : 0;
             if (fgDoReset) frameDidReset = true;
@@ -3171,6 +3304,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             fgNeedsReset = true;
         }
 
+        if (runFg) inferenceTime.end(cl, s);
         // Transition outputs for Presenter AND always return DMA-written textures cleanly back to COMMON!
         // (texColorSnap has ALLOW_SIMULTANEOUS_ACCESS: COMMON auto-promotes to COPY_SOURCE on presentQueue & COPY_DEST on copyQueue!)
         if (effView != 2) barrier(texReal, stReal[s], D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -3186,6 +3320,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         queue->Signal(fgReadyFence, fgFenceVal);
         LeaveCriticalSection(&queueCs);
         allocFenceVals[s] = fgFenceVal;
+        if (runFg) inferenceTime.submitted(s);
         {
             uint64_t fDone = fgReadyFence ? fgReadyFence->GetCompletedValue() : fgFenceVal;
             uint64_t fLag = (fgFenceVal > fDone) ? (fgFenceVal - fDone) : 0;
@@ -3197,7 +3332,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         EnterCriticalSection(&g_pres.jobCs);
         if (g_pres.fifoCount == 2) {
             const PresentJob& dropped = g_pres.fifo[g_pres.fifoHead];
-            if (dropped.frameId > 0) AdvanceMonotonicU64(&shm->consumedFrameId, dropped.frameId);
+            // Dropping a queued presentation does not mean DMA has finished.
+            // The normal completed-fence scan will retire its shared slot.
             g_pres.setInUse[dropped.setIdx].store(0);
             g_pres.fifoHead = (g_pres.fifoHead + 1) % 2;
             g_pres.fifoCount--;
@@ -3238,6 +3374,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
             double avgRxMs = rxSamples ? (rxSumMs / (double)rxSamples) : 0.0;
             double avgSLag = lagSamples ? ((double)sLagSum / (double)lagSamples) : 0.0;
             double avgFLag = lagSamples ? ((double)fLagSum / (double)lagSamples) : 0.0;
+            if (g_pres.stageStats) {
+                double totalDownload = downloadTime.ms();
+                if (planeTime.count() && totalDownload >= 0)
+                    totalDownload += planeTime.ms() * planeTime.count() / downloadTime.count();
+                if (published) Log("FLOW: splitReads=%llu wakes=%llu planesMs=%.3f finalMs=%.3f samples=%u/%u",
+                    splitReads, wakeCount, planeTime.ms(), downloadTime.ms(), planeTime.count(), downloadTime.count());
+                splitReads = wakeCount = 0;
+                planeTime.resetStats();
+                Log("GPU-STAGE ms: download=%.3f nr=%.3f fg=%.3f samples=%u/%u",
+                    totalDownload, inferenceTime.ms(0), inferenceTime.ms(1),
+                    downloadTime.count(), inferenceTime.count());
+                downloadTime.resetStats(); inferenceTime.resetStats();
+            }
             Log("EVAL: frames=%llu nrOK=%llu nrErr=%llu fgOK=%llu bypass=%llu",
                 statFrames, statNrOk, statNrErr, statFgOk, statBypass);
             statNrOk = statNrErr = statFgOk = statBypass = 0;
@@ -3279,6 +3428,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR lpCmdLine, int) {
         WaitFenceTimeoutMs(workerCopyFence, copyFenceVal, copyEv, 1000);
     }
     WaitGpuQueue(queue, &queueCs, fgReadyFence, localEv, fgFenceVal);
+    if (published) CloseHandle(published);
+    if (!hasAsyncCopy || workerCopyFence->GetCompletedValue() >= copyFenceVal) {
+        downloadTime.release();
+        planeTime.release();
+        if (planeCl) planeCl->Release();
+        if (planesReady) planesReady->Release();
+        if (readerDone) readerDone->Release();
+    }
+    if (fgReadyFence->GetCompletedValue() >= fgFenceVal) inferenceTime.release();
     if (!g_cfg.headlessTest) {
         for (int id = 1; id <= 9; ++id) UnregisterHotKey(overlayHwnd, id);
     }

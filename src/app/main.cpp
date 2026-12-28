@@ -55,7 +55,7 @@
 // ============================================================================
 static constexpr wchar_t kWindowTitle[]     = L"DualGPU NeuralBridge";
 static constexpr wchar_t kWindowClass[]     = L"DualGPUNeuralBridgeWnd";
-static constexpr char    kAppVersion[]      = "0.6.0";
+static constexpr char    kAppVersion[]      = "0.6.1";
 static constexpr int     kInitWidthDip      = 1160;
 static constexpr int     kInitHeightDip     = 760;
 static constexpr int     kMinWidthDip       = 960;
