@@ -104,6 +104,7 @@ flowchart LR
 | **Phantom Blade Zero** | D3D12 | ✅ Verified | `DLSS 5 + MFG` |
 | **Control Resonant** | D3D12 | ✅ Verified | `DLSS 5 + MFG` |
 | **Darner v2026.12.25.01** | D3D12 | ✅ Verified | `DLSS 5 + MFG` (targets the `native\` D3D12 binary folder) |
+| **Tequila 0.8.1** | D3D12 | ✅ Verified | `DLSS 5 + 2x/3x/4x MFG` (4K tested on dual RTX 5090; set `LARP_PRESENT_QUEUE=0` if the game's end-of-frame overlap queue hits TDR) |
 | **Longshot** | Vulkan | ✅ Verified | 4K `DLSS 5 + 2x FG` on dual RTX 5090; set `DepthInverted=0` |
 
 ---

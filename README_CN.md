@@ -104,6 +104,7 @@ flowchart LR
 | **影之刃零（Phantom Blade Zero）** | D3D12 | ✅ 已通过 | `DLSS 5 + MFG` |
 | **控制：共振（Control Resonant）** | D3D12 | ✅ 已通过 | `DLSS 5 + MFG` |
 | **Darner v2026.12.25.01** | D3D12 | ✅ 已通过 | `DLSS 5 + MFG`（部署至 `native\` D3D12 主程序子目录） |
+| **Tequila 0.8.1** | D3D12 | ✅ 已通过 | `DLSS 5 + 2x/3x/4x MFG`（双 RTX 5090 4K 实测通过；若游戏帧尾并行队列触发 TDR，可设置环境变量 `LARP_PRESENT_QUEUE=0`） |
 | **Longshot** | Vulkan | ✅ 已通过 | 双 RTX 5090 实测 4K `DLSS 5 + 2x FG`；该游戏需设置 `DepthInverted=0` |
 
 ---
