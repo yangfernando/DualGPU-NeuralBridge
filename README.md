@@ -102,7 +102,7 @@ flowchart LR
 | Game | API | Status | Notes |
 | :--- | :---: | :---: | :--- |
 | **Cyberpunk 2077** | D3D12 | ✅ Verified | `DLSS 5 + 2x/3x/4x MFG` (4K Path Tracing benchmarked) |
-| **Black Myth: Wukong** | D3D12 | ✅ Verified | `DLSS 5 + 2x/3x/4x MFG` (use `nvngx_dlssg.dll v310.9+`) |
+| **Black Myth: Wukong** | D3D12 | ✅ Verified | `DLSS 5 + 2x/3x/4x MFG` (in-game benchmark tested; use `nvngx_dlssg.dll v310.9+`) |
 | **Phantom Blade Zero** | D3D12 | ✅ Verified | `DLSS 5 + MFG` |
 | **Control Resonant** | D3D12 | ✅ Verified | `DLSS 5 + MFG` |
 | **Darner v2026.12.25.01** | D3D12 | ✅ Verified | `DLSS 5 + MFG` (targets the `native\` D3D12 binary folder) |

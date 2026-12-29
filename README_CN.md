@@ -102,7 +102,7 @@ flowchart LR
 | 游戏 | 图形 API | 状态 | 备注 |
 | :--- | :---: | :---: | :--- |
 | **赛博朋克 2077（Cyberpunk 2077）** | D3D12 | ✅ 已通过 | `DLSS 5 + 2x/3x/4x MFG`（4K 路径追踪实测） |
-| **黑神话：悟空（Black Myth: Wukong）** | D3D12 | ✅ 已通过 | `DLSS 5 + 2x/3x/4x MFG`（建议使用 `nvngx_dlssg.dll v310.9+`） |
+| **黑神话：悟空（Black Myth: Wukong）** | D3D12 | ✅ 已通过 | `DLSS 5 + 2x/3x/4x MFG`（游戏内 Benchmark 实测；建议使用 `nvngx_dlssg.dll v310.9+`） |
 | **影之刃零（Phantom Blade Zero）** | D3D12 | ✅ 已通过 | `DLSS 5 + MFG` |
 | **控制：共振（Control Resonant）** | D3D12 | ✅ 已通过 | `DLSS 5 + MFG` |
 | **Darner v2026.12.25.01** | D3D12 | ✅ 已通过 | `DLSS 5 + MFG`（部署至 `native\` D3D12 主程序子目录） |
