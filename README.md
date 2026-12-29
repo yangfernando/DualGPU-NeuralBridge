@@ -97,6 +97,8 @@ flowchart LR
 
 ## Tested & Verified Games
 
+> **Verification Scope**: Entries below confirm that the bridge successfully hooks into the title and delivers DLSS 5 / MFG in tested gameplay scenes; this does not imply full-playthrough completion or guaranteed stability across every mission, cutscene, or edge-case scene.
+
 | Game | API | Status | Notes |
 | :--- | :---: | :---: | :--- |
 | **Cyberpunk 2077** | D3D12 | ✅ Verified | `DLSS 5 + 2x/3x/4x MFG` (4K Path Tracing benchmarked) |
